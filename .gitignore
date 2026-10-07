@@ -30,3 +30,7 @@ __pycache__/
 # --------------------------------------------------------------------- reading
 # Published papers, kept locally for reference. Not ours to redistribute.
 references/*.pdf
+
+# Hand-made backups of the master, kept on disk. Git history already holds
+# every committed version, so committing a copy as well is noise.
+Dragonfly Analysis/output_data/master_spreadsheet_*.xlsx
