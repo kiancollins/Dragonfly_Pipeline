@@ -1,0 +1,138 @@
+HOW TO USE THE DRAGONFLY PREP MACRO
+====================================
+
+One Fiji macro that turns raw microscope files into the two image sets
+Dragonfly needs:
+
+  Dragonfly_Split_ND2.ijm   -> splits each 2-channel .nd2 into a DAPI image
+                               and a NUCLEOLIN image, and sorts them into folders
+
+Folders used (already built inside "Dragonfly Analysis"):
+  raw_data                    = the .nd2 files straight off the microscope
+  input_data/DAPI-nuclei      = DAPI images   (nuclei)      -> Dragonfly
+  input_data/NUCLEOLIN-nucleoli    = NUCLEOLIN images   (nucleoli)    -> Dragonfly
+  output_data                 = TBD
+
+Requires Bio-Formats, which is already part of Fiji. Plain ImageJ cannot
+read .nd2 files.
+
+
+
+SPLIT THE CHANNELS
+------------------
+1. In Fiji:  Plugins > Macros > Run...
+
+2. Pick:     Dragonfly_Split_ND2.ijm
+
+3. When asked, choose the folders in this order:
+     RAW DATA  -> raw_data (where your .nd2 files are)
+     DAPI      -> input_data/DAPI-nuclei
+     NUCLEOLIN      -> input_data/NUCLEOLIN-nucleoli
+
+4. It works through every .nd2 in the raw folder and writes two TIFs each.
+
+Final names look like:
+   23_Wu_06_D14_R.nd2  ->  23_Wu_06_D14_R-DAPI.tif   (nuclei)
+                       ->  23_Wu_06_D14_R-NUCLEOLIN.tif   (nucleoli)
+
+The popup at the end tells you how many files were processed, where they
+went, and lists anything that was skipped with the reason.
+
+
+
+THIS MACRO DOES NOT ADJUST YOUR IMAGES
+--------------------------------------
+This is the big difference from the Pax7 and Macrophage cleaning macros.
+
+Those macros brighten and flatten images because a person has to look at
+them and clean them by hand. This one does the opposite: it changes
+nothing. No 8-bit conversion, no background subtraction, no contrast, no
+LUT. Bit depth and voxel calibration come through exactly as acquired.
+
+That is deliberate. These images go into Dragonfly's deep-learning
+segmentation, and every measurement the analysis pipeline reports - volume,
+sphericity, Feret diameters, the fiber centerline - is computed from those
+pixel values and that voxel size. Adjusting the contrast here would quietly
+corrupt all of it.
+
+If the images look dark when you open them, that is normal for 16-bit data.
+Adjust the DISPLAY in Fiji (Image > Adjust > Brightness/Contrast) - that
+changes how it looks on screen without touching the data.
+
+
+
+IF DAPI AND NUCLEOLIN COME OUT SWAPPED
+---------------------------------
+Open Dragonfly_Split_ND2.ijm in a text editor. Near the top is a CONFIG
+block:
+
+   DAPI_CHANNEL = 1;      // nuclei
+   NUCLEOLIN_CHANNEL = 2;      // nucleoli
+
+Swap the 1 and the 2, save, and run it again. That is the only edit needed.
+
+Check this on your first file before you batch the rest - open one output
+and confirm the DAPI image really shows nuclei and the NUCLEOLIN image really
+shows nucleoli.
+
+
+
+CHECK YOUR FIRST OUTPUT
+-----------------------
+Before running a whole folder, open one of the TIFs and confirm:
+
+  Image > Properties   voxel width/height/depth are filled in and match
+                       what the microscope was set to (NOT 1x1x1 pixels)
+  Image > Type         still 16-bit, not 8-bit
+  slice count          matches the z-depth of the original .nd2
+
+If the voxel size is wrong, everything downstream is wrong, so it is worth
+the thirty seconds.
+
+
+
+RUNNING IT WITHOUT CLICKING (optional)
+--------------------------------------
+You never have to do this by hand. The same macro also runs from a command
+line, which is how the automated pipeline calls it:
+
+   "C:\Users\Dreyer Lab\Fiji\fiji-windows-x64.exe" --headless -batch
+       "<path to>\Dragonfly_Split_Images.ijm"
+       "raw=<raw folder>|dapi=<DAPI folder>|nucleolin=<NUCLEOLIN folder>"
+
+(all on one line). No window opens and nothing waits for you. Add
+|status=<file.json> to have it write a short report of what it processed
+and skipped.
+
+Run it with no argument and it behaves exactly as described above, with the
+three folder dialogs. The two ways produce byte-for-byte identical TIFs -
+checked with SHA256 on a real file - so it does not matter which you use.
+
+
+NOTES
+-----
+- Your original .nd2 files are never changed. The macro only makes new files.
+- Nothing is ever overwritten. If a TIF with that name already exists, the
+  file is skipped and listed in the popup. To redo one, delete the old
+  outputs first.
+- A file is skipped (and the reason shown) if it does not have exactly 2
+  channels, if it holds more than one series, or if Bio-Formats cannot open
+  it. Skipped files write nothing at all.
+- One .nd2 is expected to be one fiber.
+
+
+A NOTE ON FILE NAMES
+--------------------
+A name like 23_Wu_06_D14_R records the study, subject, timepoint and leg,
+but not WHICH FIBER. If you image several fibers from the same biopsy, every
+one of them produces the same file name.
+
+The macro will not overwrite, so you will get a skip message instead of lost
+data - but the second fiber still will not be saved. Adding a fiber code at
+acquisition solves it:
+
+   23_Wu_06_D14_R_Fiber18-6.nd2  ->  23_Wu_06_D14_R_Fiber18-6-DAPI.tif
+
+This also matters later: the analysis pipeline identifies fibers by codes
+like 18-6 and 18-9, and a name with no fiber code cannot be matched up.
+The macro needs no changes either way.

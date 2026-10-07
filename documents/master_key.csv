@@ -1,0 +1,61 @@
+column,description
+subject,"Subject number, from the filename"
+timepoint,"Timepoint code, from the filename (e.g. BL)"
+leg,"Leg, L or R, from the filename"
+fiber,"Fiber number, from the filename (Fiber1-1 -> 1)"
+type,"Fiber type, from the filename (Fiber1-1 -> 1)"
+n_sections,"Number of imaged sections of this fiber combined into this row (_01, _02, _03)"
+
+nuclei_per_mm,"Nuclei per mm of fiber: total nuclei / total length of all sections"
+mean_nucleoli_per_nucleus,"Average number of nucleoli linked to each nucleus"
+%_nuclei_with_nucleoli,"Percent of nuclei with at least one nucleolus"
+%_excluded_nucleoli,"Percent of nucleoli excluded because they are not inside any nucleus (left out of every nucleolus measurement)"
+%_Peripheral,"Percent of nuclei with a peripheral fraction above 0.5"
+%_Central,"Percent of nuclei with a peripheral fraction of 0.5 or less"
+mean_nuclei_volume_um3,"Mean nucleus volume, extracted from Dragonfly"
+mean_nucleolus_volume_um3,"Mean volume of the nucleoli that sit inside a nucleus"
+mean_nucleolus_nucleus_volume_ratio,"For each nucleus with nucleoli: total volume of its nucleoli / its volume, averaged over those nuclei"
+
+
+fiber_volume_um3,"Total volume of the fiber across all sections, extracted from Dragonfly"
+fiber_surface_area_um2,"Total surface area of the fiber across all sections, extracted from Dragonfly"
+mean_fiber_diameter_um,"Mean fiber diameter along the centerline (2 x local radius), weighted by section length"
+nuclei_volume_fraction,"Total nuclei volume / fiber volume"
+domain_volume_um3,"Fiber volume per nucleus: total fiber volume / total nuclei"
+surface_domain_um2,"Fiber surface area per nucleus: total surface area / total peripheral nuclei"
+
+
+mean_nuclei_sphericity,"Mean nucleus sphericity, extracted from Dragonfly (1 = perfect sphere)"
+mean_feret_ratio,"Mean of Feret min / Feret max per nucleus (1 = sphere, lower = more elongated)"
+
+%_Elongated,"Percent of nuclei with a Feret ratio below 0.55"
+%_Intermediate,"Percent of nuclei with a Feret ratio from 0.55 to 0.8"
+%_Spherical,"Percent of nuclei with a Feret ratio of 0.8 or higher"
+
+%_Parallel,"Percent of nuclei within 10 degrees of the fiber axis"
+%_IM_Orientation,"Percent of nuclei between 10 and 80 degrees to the fiber axis"
+%_Perpendicular,"Percent of nuclei 80 degrees or more to the fiber axis"
+
+
+Mean_NN3_dist_um,"Average distance from each nucleus to its 3 nearest nuclei, averaged over the fiber"
+Mean_NN3_frac_elongated,"Average fraction of each nucleus's 3 nearest neighbors that are Elongated"
+Mean_NN3_frac_intermediate,"Average fraction of each nucleus's 3 nearest neighbors that are Intermediate shape"
+Mean_NN3_frac_spherical,"Average fraction of each nucleus's 3 nearest neighbors that are Spherical"
+Mean_NN3_frac_parallel,"Average fraction of each nucleus's 3 nearest neighbors that are Parallel"
+Mean_NN3_frac_im_orientation,"Average fraction of each nucleus's 3 nearest neighbors that are IM_Orientation"
+Mean_NN3_frac_perpendicular,"Average fraction of each nucleus's 3 nearest neighbors that are Perpendicular"
+
+Mean_NN5_dist_um,"Average distance from each nucleus to its 5 nearest nuclei, averaged over the fiber"
+Mean_NN5_frac_elongated,"Average fraction of each nucleus's 5 nearest neighbors that are Elongated"
+Mean_NN5_frac_intermediate,"Average fraction of each nucleus's 5 nearest neighbors that are Intermediate shape"
+Mean_NN5_frac_spherical,"Average fraction of each nucleus's 5 nearest neighbors that are Spherical"
+Mean_NN5_frac_parallel,"Average fraction of each nucleus's 5 nearest neighbors that are Parallel"
+Mean_NN5_frac_im_orientation,"Average fraction of each nucleus's 5 nearest neighbors that are IM_Orientation"
+Mean_NN5_frac_perpendicular,"Average fraction of each nucleus's 5 nearest neighbors that are Perpendicular"
+
+clusters_per_mm,"Number of DBSCAN clusters (at least 3 nuclei within 30 um) per mm of fiber"
+%_Noise,"Percent of nuclei not in any DBSCAN cluster"
+largest_cluster_n,"Number of nuclei in the largest DBSCAN cluster in any section"
+
+file_path,"The original ND2s this fiber's sections came from, separated by ;"
+run_utc,"When the most recent section of this fiber was analyzed (UTC)"

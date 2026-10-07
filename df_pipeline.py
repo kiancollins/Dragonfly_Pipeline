@@ -1,0 +1,863 @@
+"""
+df_pipeline.py -- the master orchestrator.
+
+Chains the three stages from one command:
+
+    ND2s in raw_data/  ->  [Fiji]  ->  per-channel TIFs in input_data/
+                       ->  [Dragonfly]  ->  3 CSVs + binary mask per fiber
+                       ->  [python_analysis]  ->  enriched tables + master_spreadsheet.xlsx
+
+Runs under the CONDA BASE interpreter (3.13), not Dragonfly's bundled 3.10 --
+only macros/ has that constraint.
+
+THE RULE THAT SHAPES EVERYTHING
+    Neither Fiji nor Dragonfly returns a usable exit code. Fiji's bail() calls a
+    plain exit(), so the JVM reports 0 on a logical failure. Dragonfly has no
+    headless mode and its macro player swallows exceptions. So a STATUS FILE
+    APPEARING is the only completion signal, and its ABSENCE means failure.
+    Never branch on returncode.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# ------------------------------------------------------------------- paths --
+# Verified on this machine. FIJI_EXE is the Jaunch launcher -- there is no
+# ImageJ-win64.exe, and fiji.bat is deliberately NOT used: the macro argument
+# contains "|" characters, which cmd.exe would read as pipe operators.
+PROJECT_ROOT = Path(__file__).parent
+
+RAW_DIR   = PROJECT_ROOT / "Dragonfly Analysis" / "raw_data"
+DAPI_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "DAPI-nuclei"
+NUCLEOLIN_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "NUCLEOLIN-nucleoli"
+RUN_ROOT  = PROJECT_ROOT / "Dragonfly Analysis" / "_run"
+MACROS    = PROJECT_ROOT / "macros"
+STATUS_FILE = PROJECT_ROOT / "macros" / "fiji_status.json"
+
+FIJI_EXE    = Path(r"C:\Users\Dreyer Lab\Fiji\fiji-windows-x64.exe")
+SPLIT_MACRO = MACROS / "Dragonfly_Split_Images.ijm"
+
+DRAGONFLY_EXE = Path(r"C:\Users\Dreyer Lab\Desktop\Dragonfly\Dragonfly.exe")
+
+# Where Dragonfly keeps macros. -play_macro can only load from here.
+DF_MACROS_DIR = (Path(os.environ["LOCALAPPDATA"])
+                 / "Comet" / "Dragonfly2025.1"
+                 / "pythonUserExtensions" / "Macros")
+
+# Dragonfly writes each section's CSVs, mask and segmentations here, one
+# subfolder per stem.
+DATA_DIR = PROJECT_ROOT / "data"
+
+# Job defaults. Named here so every knob the Dragonfly stage turns is
+# visible in one place, matching python_analysis.py's Parameters block.
+SPLIT_METHOD      = "cc"     # NOT watershed -- see CURRENT_STATE on fused nuclei
+NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
+FIBER_DEBRIS_UM3  = 100.0
+SF_MODEL_ID       = "c41758cfa71611f18aa0fa756ed9a1e2"   # SF_model1_12, [dapi]
+N_MODEL_ID        = "982e291cad3a11f18cf7fa756ed9a1e2"   # N_model1_12, [nucleolin, dapi]
+
+# The macro appends these to the ND2 stem. Defined at Dragonfly_Split_Images.ijm:55-58.
+DAPI_TOKEN = "-DAPI"
+NUCLEOLIN_TOKEN = "-NUCLEOLIN"
+
+
+# ------------------------------------------------------------ stem contract --
+def tif_paths(stem: str) -> tuple[Path, Path]:
+    """ The two TIFs Fiji will produce for one ND2 stem, as (dapi, nucleolin).
+
+        This is the single place the naming convention lives. The Dragonfly job
+        writer reads the same function, so the two stages cannot drift apart.
+
+        <stem>.nd2  ->  DAPI_DIR/<stem>-DAPI.tif , NUCLEOLIN_DIR/<stem>-NUCLEOLIN.tif   """
+
+    dapi = DAPI_DIR / f"{stem}{DAPI_TOKEN}.tif"
+    nucleolin = NUCLEOLIN_DIR / f"{stem}{NUCLEOLIN_TOKEN}.tif"
+    return dapi, nucleolin
+
+
+
+# ------------------------------------------------------------
+# ------------------------------------------------------------
+# ------------------------------------------------------------ stage 1: Fiji --
+def run_fiji(status_path: Path, timeout_secs: int = 1800) -> dict | None:
+    """ Split every ND2 in RAW_DIR into per-channel TIFs, headlessly.
+
+        Returns the parsed status dict, or None if Fiji never wrote one --
+        which is the "crashed before the loop" case and must be read as failure.
+
+        Does NOT decide per-fiber success. The counts in the status file cannot
+        do that (see fiji_verdict).   """
+
+    # Build the arg and command for running the macro
+    arg = f"raw={RAW_DIR} | dapi={DAPI_DIR} | nucleolin={NUCLEOLIN_DIR} | status={status_path}"
+    command = [FIJI_EXE, "--headless", "-batch", SPLIT_MACRO, arg]
+
+    # Check for the input folders
+    DAPI_DIR.mkdir(parents=True, exist_ok=True)
+    NUCLEOLIN_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Run. Deleting the status file first means that if it exists afterwards,
+    # THIS run wrote it -- a leftover from a previous run can never be mistaken
+    # for a fresh result.
+    status_path.unlink(missing_ok=True)
+    try:
+        subprocess.run(command, timeout=timeout_secs, capture_output=True)
+    except subprocess.TimeoutExpired:
+        # timeout= kills the child and raises. Without this, a hung Fiji takes
+        # down the whole pipeline run instead of failing one stage.
+        print("[run_fiji] TIMED OUT after %ds -- Fiji was killed" % timeout_secs)
+        return None
+
+    if not status_path.exists():
+        return None
+    with open(status_path, encoding="utf-8") as result:
+        return json.load(result)
+
+
+def fiji_verdict(stems: list[str], before: dict) -> dict:
+    """ Turn what is on disk into a per-stem verdict.
+
+        Returns {stem: "ok" | "skipped_existing" | "failed"}.
+
+        WHY THIS IS NOT JUST READING status["processed"]
+        The macro writes state:"ok" unconditionally once the loop ends, even if
+        every single ND2 was skipped, and the REASONS for a skip go only to
+        stdout, never into the JSON. So the counts cannot answer "did THIS fiber
+        get its TIFs" -- only the files themselves can.
+
+        `before` is {stem: bool} from scan_existing() called BEFORE Fiji ran. It
+        is the only thing separating "Fiji made this" from "this was already
+        here", because both look identical afterwards.   """
+
+    after = scan_existing(stems)
+
+    verdict = {}
+    for stem in stems:
+        if not after[stem]:
+            verdict[stem] = "failed"
+        elif before.get(stem, False):
+            verdict[stem] = "skipped_existing"
+        else:
+            verdict[stem] = "ok"
+    return verdict
+
+
+def scan_existing(stems: list[str]) -> dict:
+    """ {stem: True/False} -- does this stem's TIF pair already exist?
+        Must be called BEFORE run_fiji, to feed fiji_verdict's `before`. """
+
+    found = {}
+    for stem in stems:
+        dapi, nucleolin = tif_paths(stem)
+        # BOTH or neither. The macro writes the pair together and skips an ND2
+        # if EITHER output exists, so a lone DAPI file means something went
+        # wrong -- not that the job is half finished.
+        found[stem] = dapi.exists() and nucleolin.exists()
+    return found
+
+
+# -------------------------------------------------------
+# -------------------------------------------------------
+# ------------------------------------------------------ startup dialogs --
+# Dragonfly shows a modal dialog on startup (the Non-Commercial Use License
+# notice). A modal dialog blocks the Qt event loop, so -play_macro never gets
+# dispatched: the app opens, the log goes quiet, and NOTHING is logged about it.
+# Invisible if Dragonfly opens behind other windows, which is how this went
+# unnoticed through seven launches.
+#
+# Addressed by WINDOW TITLE and closed with WM_CLOSE -- no pixel coordinates, no
+# synthetic clicks, no extra dependency. ctypes is stdlib.
+DIALOG_TITLES = (
+    "Non-Commercial Use License",
+)
+WM_CLOSE = 0x0010
+
+
+def list_windows() -> list[tuple[int, str]]:
+    """Every visible top-level window, as (hwnd, title). Used to discover which
+       dialogs Dragonfly actually shows -- the license notice is the one we know
+       about, and there may be others."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                found.append((hwnd, buf.value))
+        return True
+
+    user32.EnumWindows(callback, 0)
+    return found
+
+
+def dismiss_dialogs(verbose: bool = False) -> int:
+    """Close any known startup dialog. Returns how many were closed.
+
+       Matches on EXACT title so it can never close something of the user's that
+       merely looks similar."""
+    import ctypes
+    user32 = ctypes.windll.user32
+
+    closed = 0
+    for hwnd, title in list_windows():
+        if title in DIALOG_TITLES:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            print("[dismiss_dialogs] closed %r" % title)
+            closed += 1
+        elif verbose:
+            print("    window: %r" % title)
+    return closed
+
+
+# ------------------------------------------------------- stage 2: Dragonfly --
+def _windows_for_pid(pid: int) -> list[tuple[int, str]]:
+    """Visible top-level windows owned by one process."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd, _lparam):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            found.append((hwnd, buf.value))
+        return True
+
+    user32.EnumWindows(callback, 0)
+    return found
+
+
+def kill_pid(pid: int, why: str = "") -> None:
+    """ Kill one process and its children, BY PID.
+
+        Never by image name. "taskkill /IM Dragonfly.exe" would also kill the
+        user's own interactive session, which may have hours of unsaved work in
+        it. /T takes the tree (the launcher re-execs, so the real work happens
+        in a child), /F forces it.   """
+
+    # Ask first. taskkill /F is a HARD kill -- Dragonfly notices and offers to
+    # report an error next launch, which looks like a crash to the user. Posting
+    # WM_CLOSE to its windows lets it shut down normally.
+    import ctypes
+    user32 = ctypes.windll.user32
+    asked = 0
+    for hwnd, _title in _windows_for_pid(pid):
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        asked += 1
+    if asked:
+        print("[kill_pid] asked %d window(s) of pid %d to close" % (asked, pid))
+        for _ in range(20):                       # up to 10s to go quietly
+            time.sleep(0.5)
+            if not _windows_for_pid(pid):
+                break
+
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    print("[kill_pid] killed %d %s" % (pid, why))
+
+
+# --------------------------------------------------------- job + queue files --
+def new_run_id() -> str:
+    """ One id per Dragonfly launch, readable and in date order: 2026-09-14_13-29.
+        Every launch gets its own _run/<run_id>/ tree so an old df_status.json can
+        never be mistaken for a fresh one -- so a second launch in the same minute
+        gets _2, _3 instead of reusing the folder. """
+    base = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    run_id, n = base, 1
+    while (RUN_ROOT / run_id).exists():
+        n += 1
+        run_id = "%s_%d" % (base, n)
+    return run_id
+
+
+def write_jobs(stems: list[str], run_id: str, keep_session: bool = True) -> Path:
+    """ Write one job.json per fiber plus the queue.json listing them, and
+        return the queue path.
+
+        Every key is written explicitly rather than leaning on df_process_segmentation's
+        load_job defaults -- the job file is the record of what was actually
+        asked for, and a default that changes later would silently rewrite
+        history.
+
+        out_dir is data/<stem>/ because python_analysis.fiber_paths() already
+        probes "<directory>/<stem>/<name>" for data/, so this needs no change
+        downstream. run_dir is PER FIBER and must stay that way: df_process_segmentation keys
+        its status, log and heartbeat off run_dir, so a shared one means fiber 2
+        overwrites fiber 1's results.   """
+
+    run_root = RUN_ROOT / run_id
+    run_root.mkdir(parents=True, exist_ok=True)
+
+    job_paths = []
+    for stem in stems:
+        dapi, nucleolin = tif_paths(stem)
+
+        run_dir = run_root / stem
+        out_dir = DATA_DIR / stem
+        run_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        job = {
+            "stem": stem,
+            "dapi_path": str(dapi),
+            # None, not "", when the TIF is missing: df_process_segmentation tests truthiness
+            # and skips the channel, which is the correct degrade.
+            "nucleolin_path": str(nucleolin) if nucleolin.exists() else None,
+            "out_dir": str(out_dir),
+            "run_dir": str(run_dir),
+            "split_method": SPLIT_METHOD,
+            "nuclei_debris_um3": NUCLEI_DEBRIS_UM3,
+            "fiber_debris_um3": FIBER_DEBRIS_UM3,
+            "sf_model_id": SF_MODEL_ID,
+            "n_model_id": N_MODEL_ID,
+            "do_nucleoli": True,
+            "save_segmentation": True,
+            # keep_session (the DEFAULT) leaves each section's images, segmentations
+            # and objects in the Dragonfly session so they can be reviewed after the
+            # run. False (--close-dragonfly) releases them in df_process_segmentation's
+            # finally block -- for batches too big to hold, ~5 GB per section.
+            "cleanup_session": not keep_session,
+        }
+
+        job_path = run_dir / "job.json"
+        job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        job_paths.append(job_path)
+
+    queue_path = run_root / "queue.json"
+    queue_path.write_text(json.dumps({
+        "run_id": run_id,
+        "created_utc": datetime.utcnow().isoformat(timespec="seconds"),
+        "jobs": [str(p) for p in job_paths],
+    }, indent=2), encoding="utf-8")
+
+    print("[write_jobs] %d job(s) -> %s" % (len(job_paths), queue_path))
+    return queue_path
+
+
+# ------------------------------------------------------ the macro entry point --
+# -play_macro can only load a file from Dragonfly's own Macros folder, and only
+# if it is a real macro: <name>_<uuid>.py, a matching :UUID: in a field-list
+# docstring, and the code wrapped in BEGIN/END MACRO markers. So df_pipeline
+# installs it rather than expecting a human to have put it there.
+#
+# The UUID is FIXED, not generated. A fresh uuid every run would leave a trail
+# of dead macro files in the user's Macros folder, each one scanned at startup.
+# PINNED, not generated. uuid.uuid1() at import gave a new uuid -- and so a new
+# macro file -- every time df_pipeline ran, leaving a trail of dead entry macros
+# for Dragonfly to scan at every startup. This is the uuid1 of the entry file
+# that ran the first successful 3-fiber batch (18-1/2/3, 2026-09-11).
+MACRO_ENTRY_UUID = "6c6729c8ae2c11f1a61cfa756ed9a1e2"
+
+# NO BACKSLASHES IN ANY DOCSTRING BELOW.
+# Dragonfly parses macro docstrings as reStructuredText and converts the result
+# to XML. RST turns every backslash into a NULL byte, which is an invalid XML
+# token, and the exception kills the whole startup macro-cache scan -- taking
+# unrelated macros down with it. A Windows path in a docstring is enough to do
+# it. (Dragonfly's own recorded macros have this bug; measured 2026-09-11.)
+MACRO_ENTRY_TEMPLATE = '''"""
+
+:author: df_pipeline
+:contact:
+:email:
+:organization:
+:address:
+:copyright:
+:date: @@DATE@@
+:dragonflyVersion: 2025.1.0.2081
+:UUID: @@UUID@@
+"""
+
+__version__ = '1.0.0'
+
+# Macro name: df_macro_entry
+
+# ********** BEGIN MACRO ********** #
+"""
+Entry point for a df_pipeline batch. Reads the queue path from the MYO_QUEUE
+environment variable and hands it to df_fiber_queue.
+
+:name: dfMacroEntry
+:execution: execute
+"""
+
+# ----- BEGIN INPUT ARGUMENT DEFINITION ----- #
+# ----- END INPUT ARGUMENT DEFINITION ----- #
+import os
+import sys
+
+# Hardcoded, not derived from __file__ -- the macro player does not define
+# __file__ (measured: has_file false). And this file lives in Dragonfly's
+# Macros folder, not next to df_fiber_queue, so there is nothing to derive from.
+MACROS = r"@@MACROS@@"
+if MACROS not in sys.path:
+    sys.path.insert(0, MACROS)
+
+import df_fiber_queue
+
+df_fiber_queue.main(os.environ.get("MYO_QUEUE"))
+
+# ********** END MACRO ********** #
+'''
+
+
+def install_macro_entry() -> Path:
+    """ Write df_macro_entry into Dragonfly's Macros folder and return its path.
+
+        Rewritten every run. It is generated, cheap, and self-repairing -- if
+        the user deletes it, or the macros/ folder moves, the next run fixes it
+        without anyone needing to know this file exists.   """
+
+    DF_MACROS_DIR.mkdir(parents=True, exist_ok=True)
+    target = DF_MACROS_DIR / ("df_macro_entry_%s.py" % MACRO_ENTRY_UUID)
+
+    # Remove entry macros left under any other uuid. Only files this function
+    # owns -- the df_macro_entry_ prefix -- are ever touched.
+    for stale in DF_MACROS_DIR.glob("df_macro_entry_*.py"):
+        if stale != target:
+            stale.unlink()
+            print("[install_macro_entry] removed stale %s" % stale.name)
+
+    body = (MACRO_ENTRY_TEMPLATE
+            .replace("@@DATE@@", datetime.now().strftime("%b %d %Y %H:%M"))
+            .replace("@@UUID@@", MACRO_ENTRY_UUID)
+            .replace("@@MACROS@@", str(MACROS)))
+
+    target.write_text(body, encoding="utf-8")
+    print("[install_macro_entry] %s" % target)
+    return target
+
+
+# ------------------------------------------------------------- the poller --
+# phase -> seconds that phase may go without any sign of life. Generous because
+# df_process_segmentation beats ONCE at the start of each phase: inside "objects" the heartbeat
+# never moves, so a tight budget would call a working fiber stalled.
+PHASE_BUDGET_SECS = {
+    None:                 420,   # fiber not started -- Dragonfly is still booting
+    "import":             300,
+    "segment":            720,   # two ~80s inferences plus a cold model load
+    "save segmentation":  600,
+    "mask":               900,
+    "objects":           1200,
+    "done":               120,   # beat says done but no status file yet
+}
+
+
+def _heartbeat(run_dir: Path) -> str:
+    try:
+        return (run_dir / "df_heartbeat.txt").read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def _log_size(run_dir: Path) -> int:
+    try:
+        return (run_dir / "df_process_segmentation.log").stat().st_size
+    except Exception:
+        return -1
+
+
+def run_dragonfly(queue_path: Path, stems: list[str],
+                  poll_secs: int = 5, stall_floor_secs: int = 720,
+                  keep_open: bool = True) -> dict:
+    """ Launch Dragonfly on the queue and wait for it, fiber by fiber.
+
+        Returns {stem: df_status dict | None}. None means that fiber never
+        produced a status file -- stalled, or the batch died before reaching it.
+
+        WHY Popen AND A POLL LOOP
+        Dragonfly has no headless mode and never exits on its own, so run()
+        would block forever. And a status file is the only completion signal
+        either side has: there is no exit code, and a macro that raises is
+        swallowed by the macro player.
+
+        STALL DETECTION
+        The heartbeat alone cannot tell "still working" from "a modal dialog is
+        waiting for a human" -- within one phase it never moves. df_process_segmentation.log is
+        opened in APPEND mode and every check() writes to it, so a live phase
+        grows it. A fiber is stalled only when the heartbeat AND the log size
+        have both been unchanged for that phase's budget.   """
+
+    run_root = queue_path.parent
+    entry = install_macro_entry()
+
+    for signal in ("batch_done.json", "batch_progress.json", "dragonfly_pid.txt"):
+        (run_root / signal).unlink(missing_ok=True)
+
+    env = dict(os.environ, MYO_QUEUE=str(queue_path))
+    print("[run_dragonfly] launching -- the GUI will open, leave it alone")
+    print("[run_dragonfly] ~4 min of startup before the first fiber begins")
+    # The binary documents "-play_macro macro_path [argument_path]". Every launch
+    # that has ever dispatched passed a second argument, so one is passed here.
+    # Whether it is REQUIRED is unknown: the one-argument launch that failed on
+    # 2026-09-11 also had the license dialog blocking startup, which is what
+    # broke every failed launch that day.
+    #
+    # The macro cannot READ it (argv arrives empty), so the queue travels by
+    # MYO_QUEUE. The queue path is passed anyway so the two agree if a future
+    # Dragonfly version starts delivering it.
+    proc = subprocess.Popen(
+        [str(DRAGONFLY_EXE), "-play_macro", str(entry), str(queue_path)], env=env)
+
+    results = {}
+    pending = list(stems)
+    signature = None
+    last_change = time.time()
+
+    try:
+        while pending:
+            stem = pending[0]
+            run_dir = run_root / stem
+            status_file = run_dir / "df_status.json"
+
+            if status_file.exists():
+                time.sleep(0.5)                      # let the write land
+                try:
+                    with open(status_file, encoding="utf-8") as fh:
+                        results[stem] = json.load(fh)
+                except Exception as exc:
+                    print("[run_dragonfly] %s status unreadable: %s" % (stem, exc))
+                    results[stem] = None
+                state = (results[stem] or {}).get("state", "?")
+                print("[run_dragonfly] %s -> %s  (%d/%d)"
+                      % (stem, state, len(results), len(stems)))
+                pending.pop(0)
+                signature, last_change = None, time.time()
+                continue
+
+            # df_fiber_queue finished without producing this fiber's status: it
+            # crashed, or the queue and the stem list disagree. Either way,
+            # waiting longer cannot help.
+            if (run_root / "batch_done.json").exists():
+                print("[run_dragonfly] batch reported done with %d fiber(s) unaccounted for"
+                      % len(pending))
+                break
+
+            if proc.poll() is not None:
+                print("[run_dragonfly] Dragonfly exited early (code %s)" % proc.returncode)
+                break
+
+            dismiss_dialogs()
+            beat = _heartbeat(run_dir)
+            current = (beat, _log_size(run_dir))
+            if current != signature:
+                signature, last_change = current, time.time()
+
+            phase = beat.split(" ", 1)[1] if " " in beat else None
+            budget = max(PHASE_BUDGET_SECS.get(phase, 600), stall_floor_secs)
+            if time.time() - last_change > budget:
+                print("[run_dragonfly] STALLED: %s has not moved in phase '%s' for %ds"
+                      % (stem, phase or "not started", budget))
+                print("[run_dragonfly] most likely a modal dialog -- look at the window")
+                break
+
+            time.sleep(poll_secs)
+
+    finally:
+        # Give df_fiber_queue a moment to write batch_done.json after the last
+        # section's status. Dragonfly stays open by default, so without this
+        # tidy_run_folder could delete the message files while it is still writing.
+        deadline = time.time() + 60
+        while (not (run_root / "batch_done.json").exists() and proc.poll() is None
+               and time.time() < deadline):
+            time.sleep(1)
+
+        # Only with --close-dragonfly: kill the pid df_fiber_queue reported.
+        # proc.pid is the splash launcher, which re-execs -- killing it can leave
+        # the real process running forever.
+        pid = proc.pid
+        try:
+            pid = int((run_root / "dragonfly_pid.txt").read_text().strip())
+        except Exception:
+            pass
+        if keep_open:
+            # Leave the session up so the images and segmentations can be
+            # inspected. Nothing downstream waits on Dragonfly any more.
+            print("[run_dragonfly] Dragonfly LEFT OPEN (pid %d)" % pid)
+        else:
+            kill_pid(pid, "(batch finished)")
+
+    for stem in pending:
+        results.setdefault(stem, None)
+    return results
+
+
+# Files that exist only so df_pipeline and the macros can talk while Dragonfly
+# runs. Once every section has succeeded, nothing reads them again.
+RUN_MESSAGE_FILES = ("queue.json", "batch_progress.json", "batch_done.json", "dragonfly_pid.txt")
+SECTION_MESSAGE_FILES = ("job.json", "df_status.json", "df_heartbeat.txt")
+
+
+def tidy_run_folder(run_root: Path, results: dict) -> bool:
+    """ After a launch where EVERY section succeeded, cut _run/<run_id>/ down to
+        what a person reads:
+
+            df_fiber_queue.log   the queue's own log
+            run_summary.json     every section's status (state, seconds, checks...)
+            <stem>.log           each section's df_process_segmentation.log
+
+        The message files are deleted. batch_done.json is not kept as the summary
+        because Dragonfly can be closed before it is written; run_summary.json is
+        built from the status files run_dragonfly already read.
+
+        If ANY section failed or never reported, nothing is touched -- those files
+        are what you debug from. Returns True if the folder was fully tidied.   """
+
+    if not results or not all(st and st.get("state") == "ok" for st in results.values()):
+        print("[tidy_run_folder] not every section succeeded -- left %s as is for debugging"
+              % run_root.name)
+        return False
+
+    summary = {"run_id": run_root.name, "sections": results}
+    (run_root / "run_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    problems = []
+    for stem in results:
+        section = run_root / stem
+        try:
+            log = section / "df_process_segmentation.log"
+            if log.exists():
+                log.replace(run_root / ("%s.log" % stem))
+            for name in SECTION_MESSAGE_FILES:
+                (section / name).unlink(missing_ok=True)
+            section.rmdir()          # fails, and is reported, if anything unexpected is left
+        except OSError as exc:
+            problems.append("%s: %s" % (stem, exc))
+    for name in RUN_MESSAGE_FILES:
+        try:
+            (run_root / name).unlink(missing_ok=True)
+        except OSError as exc:
+            problems.append("%s: %s" % (name, exc))
+
+    for problem in problems:
+        print("[tidy_run_folder] could not tidy %s" % problem)
+    print("[tidy_run_folder] %s -> df_fiber_queue.log, run_summary.json, %d section log(s)"
+          % (run_root.name, len(results)))
+    return not problems
+
+
+# -------------------------------------------------------- stage 3: analysis --
+def run_analysis(stems: list[str], plots: bool = False) -> tuple[dict, bool]:
+    """ Analyze each fiber, then rebuild the master workbook.
+
+        Returns ({stem: "ok" | "<ExcType>: <message>"}, master_rebuilt).
+
+        IN-PROCESS, not a subprocess: df_pipeline and python_analysis share the
+        conda interpreter, so calling run_fiber directly gives each fiber's real
+        exception instead of one ambiguous exit code. The import is lazy because
+        python_analysis pulls in pandas/scipy/sklearn, and a Fiji-only or
+        Dragonfly-only run should not pay for that.
+
+        rebuild_master() runs even when fibers failed -- otherwise the workbook
+        disagrees with per-fiber CSVs that were already written.   """
+
+    import python_analysis as pa
+
+    results = {}
+    for stem in stems:
+        try:
+            pa.run_fiber(stem, plots=plots, write=True)
+            results[stem] = "ok"
+        except Exception as exc:        # not BaseException: Ctrl-C must still abort
+            results[stem] = "%s: %s" % (type(exc).__name__, exc)
+            print("[run_analysis] %s FAILED -- %s" % (stem, results[stem]))
+
+    try:
+        pa.rebuild_master()
+        master_ok = True
+    except PermissionError as exc:
+        print("[run_analysis] master NOT rebuilt -- %s" % exc)
+        master_ok = False
+
+    return results, master_ok
+
+
+# ---------------------------------------------------------------------- main --
+STAGES = ("fiji", "dragonfly", "analysis")
+
+
+def discover(from_stage: str, only: list[str]) -> list[str]:
+    """ Which fibers to run, based on where the run starts.
+
+        fiji       every ND2 in RAW_DIR
+        dragonfly  every stem with BOTH TIFs in input_data -- starts from
+                   already-split images without touching Fiji
+        analysis   --only is required: a re-analysis is always chosen by hand
+
+        --only narrows any of them.   """
+
+    if from_stage == "fiji":
+        stems = [f.stem for f in sorted(RAW_DIR.glob("*.nd2"))]
+    elif from_stage == "dragonfly":
+        suffix = DAPI_TOKEN + ".tif"
+        stems = [f.name[:-len(suffix)] for f in sorted(DAPI_DIR.glob("*" + suffix))]
+        stems = [stem for stem in stems if tif_paths(stem)[1].exists()]
+    else:
+        stems = list(only)
+
+    if only:
+        stems = [stem for stem in stems if stem in only]
+    return stems
+
+
+def format_report(report: dict, stages: tuple, master_ok, seconds: float, note: str = "") -> str:
+    """ The end-of-run table as text: one row per section, one column per stage that
+        ran, then the full text of anything that went wrong (the table truncates it).
+
+        master_ok   True / False once the analysis stage has run, None if it never did
+        note        why the run stopped early or crashed, if it did   """
+
+    width = 22 + 18 * len(stages)
+    lines = ["", "=" * width,
+             "%-22s" % "fiber" + "".join("%-18s" % stage for stage in stages),
+             "-" * width]
+    for stem, row in report.items():
+        cells = []
+        for stage in stages:
+            value = row.get(stage, "not run")
+            short = value if len(value) <= 16 else value[:13] + "..."
+            cells.append("%-18s" % short)
+        lines.append("%-22s" % stem + "".join(cells))
+    lines.append("-" * width)
+    master = {True: "rebuilt", False: "NOT rebuilt"}.get(master_ok, "not rebuilt (analysis did not run)")
+    lines.append("master workbook %s  |  %.1f min" % (master, seconds / 60))
+    if note:
+        lines.append(note)
+
+    for stem, row in report.items():
+        for stage in stages:
+            value = row.get(stage, "not run")
+            if value not in ("ok", "skipped_existing", "not run"):
+                lines.append("  %s  %s: %s" % (stem, stage, value))
+    return "\n".join(lines)
+
+
+def save_report(run_id: str, text: str) -> Path:
+    """ Keep the end-of-run table in _run/<run_id>/run_report.txt -- terminal
+        scrollback is not a record. Called on every way out of main(), including
+        a crash or Ctrl-C, which is when the table matters most. """
+
+    path = RUN_ROOT / run_id / "run_report.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.lstrip("\n") + "\n", encoding="utf-8")
+        print("[main] report saved -> %s" % path)
+    except OSError as exc:
+        print("[main] could not save the report: %s" % exc)
+    return path
+
+
+def main(argv: list[str] = None) -> int:
+    """ Exit codes: 0 all ok, 1 nothing to run / bad arguments, 2 at least one
+        fiber failed somewhere, 3 stage-level failure (workbook locked, Fiji
+        wrote no status, master not rebuilt).   """
+
+    import argparse
+    parser = argparse.ArgumentParser(
+        description="Fiji -> Dragonfly -> analysis in one command.")
+    parser.add_argument("--from-stage", choices=STAGES, default="fiji",
+                        help="start here and run every later stage (default: fiji)")
+    parser.add_argument("--only", action="append", default=[], metavar="STEM",
+                        help="run just this section, e.g. --only 18_BL_R_Fiber1-1_01. Repeatable. "
+                             "Required with --from-stage analysis")
+    parser.add_argument("--close-dragonfly", action="store_true",
+                        help="release each section's images and segmentations and "
+                             "close Dragonfly when done. By default Dragonfly stays "
+                             "open with every section loaded for review; use this for "
+                             "batches too big to hold (~5 GB per section)")
+    args = parser.parse_args(argv)
+
+    if args.from_stage == "analysis" and not args.only:
+        parser.error("--from-stage analysis needs at least one --only STEM")
+
+    stems = discover(args.from_stage, args.only)
+    if not stems:
+        print("nothing to run -- no fibers found for --from-stage %s" % args.from_stage)
+        return 1
+    print("fibers: %s" % ", ".join(stems))
+
+    stages = STAGES[STAGES.index(args.from_stage):]
+    started = time.time()
+
+    # Every run ends in the analysis stage, and an open workbook would only
+    # surface after hours of segmentation. Check it before anything starts.
+    import python_analysis as pa
+    try:
+        pa.check_master_writable()
+    except PermissionError as exc:
+        print(exc)
+        return 3
+
+    # One id for the whole run: the Dragonfly launch folder and run_report.txt share it.
+    run_id = new_run_id()
+    report = {stem: {} for stem in stems}
+    master_ok = None            # None until the analysis stage has run
+    note = ""
+
+    try:
+        if "fiji" in stages:
+            before = scan_existing(stems)                  # snapshot BEFORE Fiji
+            status = run_fiji(STATUS_FILE)
+            if status is None:
+                note = "STOPPED: Fiji wrote no status file"
+                print("[main] Fiji wrote no status file -- stopping")
+                return 3
+            verdict = fiji_verdict(stems, before)
+            for stem in stems:
+                report[stem]["fiji"] = verdict[stem]
+            stems = [stem for stem in stems if verdict[stem] != "failed"]
+
+        if "dragonfly" in stages and stems:
+            keep = not args.close_dragonfly
+            if keep and len(stems) > 20:
+                print("[main] WARNING: %d sections will stay loaded in Dragonfly (~5 GB each, "
+                      "127 GB on this machine). Pass --close-dragonfly for a batch this big."
+                      % len(stems))
+            queue = write_jobs(stems, run_id, keep_session=keep)
+            results = run_dragonfly(queue, stems, keep_open=keep)
+            tidy_run_folder(queue.parent, results)
+            for stem in stems:
+                st = results.get(stem)
+                report[stem]["dragonfly"] = "no status" if st is None else st.get("state", "?")
+            stems = [stem for stem in stems if report[stem]["dragonfly"] == "ok"]
+
+        if "analysis" in stages and stems:
+            results, master_ok = run_analysis(stems)
+            for stem, outcome in results.items():
+                report[stem]["analysis"] = outcome
+
+        if master_ok is False:
+            return 3
+        failed = any(row.get(stage) not in ("ok", "skipped_existing")
+                     for row in report.values() for stage in stages)
+        return 2 if failed else 0
+
+    except BaseException as exc:
+        note = "RUN CRASHED -- %s: %s" % (type(exc).__name__, exc)
+        raise
+    finally:
+        # Printed AND saved on every way out: a normal finish, an early stop, a
+        # crash or Ctrl-C.
+        text = format_report(report, stages, master_ok, time.time() - started, note)
+        print(text)
+        save_report(run_id, text)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
