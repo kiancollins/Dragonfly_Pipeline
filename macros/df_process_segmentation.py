@@ -322,6 +322,24 @@ def phase_mask(st):
     st.artifacts["mask_dat"] = path
     st.artifacts["mask_raw"] = path[:-4] + ".raw"
 
+    # The NUCLEUS class as a second mask, so the separation of touching nuclei can
+    # be worked on in Python without relaunching Dragonfly for every attempt
+    # (src/splitting.py). Exported HERE, before phase_objects, which means it is the
+    # raw class with NO island removal: every blob is present and the debris floor
+    # stays a Python decision.
+    #
+    # Deliberately non-fatal. Nothing downstream reads this file -- the centerline
+    # and every measurement come from the fiber mask and the Multi-ROIs -- so a
+    # failure here must not cost a section that otherwise segmented fine.
+    if st.job.get("export_nuclei_mask", True):
+        nuclei_path = os.path.join(st.out_dir, "nuclei_%s_raw.dat" % st.stem)
+        try:
+            df_segmentation_tools.export_mask(st.segs["sf"], "Nucleus", nuclei_path)
+            st.artifacts["nuclei_mask_dat"] = nuclei_path
+            st.artifacts["nuclei_mask_raw"] = nuclei_path[:-4] + ".raw"
+        except Exception as exc:
+            st.log("could not export the nuclei mask (not fatal): %s" % exc)
+
 
 # --------------------------------------------------------------------- main --
 def write_status(st, state, error=None):
