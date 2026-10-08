@@ -40,6 +40,19 @@ from loading import read_raw_header
 NUCLEI_DEBRIS_UM3 = 41.8
 ESD_FLOOR_UM = 5.0
 
+# Measured on 1_BL_R_Fiber1-1_01 (2026-10-07), 82 objects, which is the object set
+# the pipeline itself produced on that section.
+#
+# h alone over-splits: at sigma 0 it cut 15 objects at h=1.0 and still 6 at h=2.5,
+# and median solidity FELL every time, meaning it was cutting good nuclei. Adding
+# smoothing fixed it, because the spurious maxima it removes are the ones sitting
+# along the ridge of a long nucleus. At h=1.0 with sigma 0.3 it cuts exactly 3,
+# median solidity RISES 0.843 -> 0.847, median ESD barely moves 8.81 -> 8.77, and
+# max ESD drops 13.98 -> 12.82. sigma 0.6 gives the same three cuts, so this sits
+# on a plateau rather than a knife edge.
+SPLIT_H_UM = 1.0
+SPLIT_SIGMA_UM = 0.3
+
 
 # ------------------------------------------------------------------ loading --
 
@@ -247,7 +260,7 @@ def split_by_depth(mask: np.ndarray, spacing_xyz, h_um: float, sigma_um: float =
 
 # ------------------------------------------------------------------ suspects --
 
-def suspects(rows: list, solidity_max: float = 0.92,
+def suspects(rows: list, solidity_max: float = 0.78,
              volume_ratio_min: float = 1.6) -> list:
     """ Which objects are even candidates for splitting.
 
@@ -256,7 +269,20 @@ def suspects(rows: list, solidity_max: float = 0.92,
         a waist (low solidity) and an object far bigger than a typical nucleus.
 
         volume_ratio is against the MEDIAN object volume in this section, which is a
-        single nucleus by construction when most objects are correct. """
+        single nucleus by construction when most objects are correct.
+
+        Both thresholds are MEASURED, not assumed. On 1_BL_R_Fiber1-1_01 the volume
+        cue flagged labels 29, 70 and 71, and the depth method independently cut
+        exactly those three and nothing else. Their volumes split 322+308, 1102+330
+        and 360+358 um3 against a section median of 358, so two of the three came
+        apart as near-equal halves of one nucleus each.
+
+        On solidity, 0.92 was wrong: it came from a smooth synthetic sphere and
+        flagged all 82 objects. Real nuclei are rough, with a median of 0.844. The
+        three cut objects read 0.646, 0.684 and 0.748 against a 10th percentile of
+        0.779 for the rest, hence 0.78. Treat it as the weaker cue: one uncut object
+        sits at 0.580, so solidity alone gives false positives. Volume is the cue
+        that matched the user's own count of two to six per section. """
     vols = [r["volume_um3"] for r in rows]
     if not vols:
         return []
@@ -331,8 +357,12 @@ def sweep(dat_path: str, h_values=(0.4, 0.6, 0.8, 1.0, 1.5, 2.0),
                  s["median_solidity"], s["median_elongation"], s["cut"]))
 
     flagged = suspects(base_rows)
-    print("\n%d of %d objects look fused before any splitting:"
-          % (len(flagged), len(base_rows)))
+    both = [r for r in flagged if r["why"] == "waist+oversized"]
+    print("\n%d of %d objects trip at least one cue, and %d trip BOTH."
+          % (len(flagged), len(base_rows), len(both)))
+    print("Both is the set worth acting on. A low solidity on its own is often just a")
+    print("rough single nucleus: most waist-only objects below are at or under the")
+    print("median volume, so there is no second nucleus in them to separate.")
     if flagged:
         print("%-7s %11s %9s %9s %11s  %s"
               % ("label", "volume um3", "ESD um", "solidity", "x median", "why"))
