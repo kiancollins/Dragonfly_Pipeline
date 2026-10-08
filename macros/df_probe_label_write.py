@@ -1,21 +1,32 @@
-""" Can a Python-computed split be written back into a Dragonfly Multi-ROI?
+""" Can a Python-computed split be turned into a Dragonfly Multi-ROI?
 
     This is the one unknown blocking the real fix. The splitting method is settled
-    (src/splitting.py, waist depth 1.0 um with 0.3 um smoothing), and it was worked
-    out off-line on an exported mask. But every nucleus measurement the pipeline
-    uses -- volume, surface area, sphericity, Feret, centre of mass -- comes from
-    Dragonfly's analyzer running on a Multi-ROI. So the split has to end up in the
+    (src/splitting.py, waist depth 1.0 um with 0.3 um smoothing), worked out
+    off-line on an exported mask. But every nucleus measurement the pipeline uses --
+    volume, surface area, sphericity, Feret, centre of mass -- comes from
+    Dragonfly's analyzer running on a Multi-ROI. So the split has to end up in a
     Multi-ROI, not in a numpy array beside it.
 
-    Reading the installed API says this should work: the arrays Dragonfly hands back
-    are live views, not copies (its own noise code assigns straight through
-    getNDArray), and MultiROI has setLabelCount to declare the extra object. What
-    reading cannot tell us is whether the ANALYZER picks up a rewritten label array.
-    That is what this measures.
+    ROUTE A, writing straight into the Multi-ROI's array, was MEASURED AND FAILS.
+    On 2026-10-07 this probe wrote label 83 into a Multi-ROI array and read back 82:
+    MultiROI.getNDArray returns a COPY. Reading the API had suggested otherwise,
+    because Dragonfly's own code assigns through getNDArray at
+    ORSModel/__init__.py:1106 -- but that is added to Channel and ROI, and MultiROI
+    is not in that dispatch list. Step 1 below keeps checking it so the finding
+    stays honest if a Dragonfly update changes it.
+
+    ROUTE B is what this now tests, and it needs no array write-back into a
+    Multi-ROI at all:
+
+        numpy labels -> a temporary Channel -> MultiROI.fromChannel
+
+    MultiROI.fromChannel exists at ors.pyi:10362. The temporary Channel is built
+    exactly the way export_mask already builds one, which is a pattern this codebase
+    has run successfully on every section.
 
     SAFE BY CONSTRUCTION. It never touches a published object. It builds its own
-    throwaway Multi-ROI from the Nucleus class, writes into that, and deletes it at
-    the end. Nothing in the open session is modified.
+    throwaway Multi-ROI from the Nucleus class, works on that, and deletes
+    everything it made. Nothing in the open session is modified.
 
     Run it from Dragonfly's Python console:
 
@@ -24,7 +35,6 @@
 """
 
 import os
-import sys
 import traceback
 
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -64,25 +74,34 @@ def find_nuclei_segmentation():
 
 def main(h_um=1.0, sigma_um=0.3):
     _lines[:] = []
+    made = []
     try:
-        _run(h_um, sigma_um)
+        _run(h_um, sigma_um, made)
     except Exception:
         say("\nPROBE CRASHED:")
         say(traceback.format_exc())
     finally:
+        for obj in made:
+            try:
+                obj.deleteObject()
+            except Exception:
+                pass
+        if made:
+            say("\ncleaned up %d temporary object(s). The session is unchanged." % len(made))
         _flush()
 
 
-def _run(h_um, sigma_um):
+def _run(h_um, sigma_um, made):
     import numpy as np
     from scipy import ndimage
     from skimage.morphology import h_maxima
     from skimage.segmentation import watershed
+    from ORSModel import Channel, MultiROI
     from OrsPythonPlugins.OrsVolumeROITools.OrsVolumeROITools import OrsVolumeROITools
 
     import df_segmentation_tools as tools
 
-    say("=== can a Python split be written into a Multi-ROI? ===")
+    say("=== turning a Python split into a Multi-ROI ===")
     say("h=%.2f um  sigma=%.2f um" % (h_um, sigma_um))
     say("")
 
@@ -93,8 +112,6 @@ def _run(h_um, sigma_um):
         return
     say("found segmentation: %r" % seg.getTitle())
 
-    # the channel is only needed for voxel spacing
-    from ORSModel import Channel
     chans = tools._instances(Channel)
     if not chans:
         say("FAIL: no Channel in this session, so there is no voxel spacing to use.")
@@ -116,45 +133,40 @@ def _run(h_um, sigma_um):
     if cc is None:
         say("FAIL: createLabeledROIFromROI returned nothing.")
         return
+    made.append(cc)
 
     n0 = cc.getLabelCount()
     say("throwaway Multi-ROI built: %d labels" % n0)
 
-    # ---- STEP 1: is the array a live view, or a copy? ------------------------
-    say("\n--- step 1: is getNDArray writable? ---")
+    # ---- STEP 1: confirm route A is still a dead end -------------------------
+    say("\n--- step 1: is the MULTI-ROI array writable? (route A) ---")
     arr = cc.getNDArray()
     say("array shape %s dtype %s" % (arr.shape, arr.dtype))
+    if arr.dtype == np.uint8:
+        say("NOTE: uint8 caps the label count at 255. Fine for nuclei (82 here,")
+        say("85 after splitting), but it is a real ceiling to remember.")
 
-    # pick the biggest object and find a voxel belonging to it
     sizes = [(i, cc.getLabelSize(i)) for i in range(1, n0 + 1)]
     sizes = [s for s in sizes if s[1] > 0]
     target, target_vox = max(sizes, key=lambda s: s[1])
     say("largest object: label %d, %s voxels (%.1f um3)"
         % (target, format(target_vox, ","), target_vox * vv))
 
-    probe_value = n0 + 1
     where = np.argwhere(arr == target)
     if len(where) == 0:
         say("FAIL: label %d does not appear in the array at all." % target)
-        cc.deleteObject()
         return
     z, y, x = where[0]
-    arr[z, y, x] = probe_value
+    arr[z, y, x] = n0 + 1
     readback = cc.getNDArray()[z, y, x]
-    writable = (readback == probe_value)
-    say("wrote %d at (z=%d, y=%d, x=%d), read back %d -> %s"
-        % (probe_value, z, y, x, readback,
-           "LIVE VIEW, writes stick" if writable else "COPY, writes are lost"))
-    arr[z, y, x] = target          # put it back
+    route_a = (readback == n0 + 1)
+    say("wrote %d, read back %d -> %s"
+        % (n0 + 1, readback,
+           "LIVE VIEW (route A viable after all)" if route_a else "COPY, as measured before"))
+    arr[z, y, x] = target
 
-    if not writable:
-        say("\nVERDICT: the array is a copy. The direct-write design will not work;")
-        say("use Channel.fromNDArray plus MultiROI.insertLabeledMultiROI instead.")
-        cc.deleteObject()
-        return
-
-    # ---- STEP 2: split one object and write the new label in -----------------
-    say("\n--- step 2: write a real split in ---")
+    # ---- STEP 2: split one object in numpy -----------------------------------
+    say("\n--- step 2: split the largest object in numpy ---")
     sl = ndimage.find_objects(arr == target)[0]
     sub = (arr[sl] == target)
     sampling = (sz, sy, sx)
@@ -165,84 +177,134 @@ def _run(h_um, sigma_um):
     say("seeds found in label %d: %d" % (target, n_seeds))
     if n_seeds < 2:
         say("this object does not split at this setting, so there is nothing to")
-        say("write. Re-run with a smaller h to test the write path.")
-        cc.deleteObject()
+        say("rebuild. Re-run with a smaller h to exercise the write path.")
         return
 
     pieces = watershed(-edt, markers, mask=sub)
-    vols = [(k, int((pieces == k).sum())) for k in range(1, n_seeds + 1)]
-    vols = [v for v in vols if v[1] > 0]
-    vols.sort(key=lambda v: -v[1])
-    say("pieces: %s" % ", ".join("%.0f um3" % (c * vv) for _, c in vols))
+    piece_counts = [(k, int((pieces == k).sum())) for k in range(1, n_seeds + 1)]
+    piece_counts = [p for p in piece_counts if p[1] > 0]
+    piece_counts.sort(key=lambda p: -p[1])
+    say("pieces: %s" % ", ".join("%.1f um3" % (c * vv) for _, c in piece_counts))
 
-    # keep the largest piece as the original label, move the rest to new labels
+    # largest piece keeps the original label, the rest become new labels
+    labels = arr.copy()
     new_label = n0
-    moved = 0
-    for k, count in vols[1:]:
+    expected = {}
+    block = labels[sl]
+    for k, count in piece_counts[1:]:
         new_label += 1
-        region = (pieces == k)
-        block = arr[sl]
-        block[region] = new_label
-        arr[sl] = block
-        moved += count
-        say("  piece -> new label %d (%s voxels, %.1f um3)"
-            % (new_label, format(count, ","), count * vv))
+        block[pieces == k] = new_label
+        expected[new_label] = count
+    labels[sl] = block
+    kept_count = piece_counts[0][1]
+    say("rebuilt label array: %d labels (was %d)" % (new_label, n0))
+    say("  label %d keeps %s voxels (%.1f um3), was %s (%.1f um3)"
+        % (target, format(kept_count, ","), kept_count * vv,
+           format(target_vox, ","), target_vox * vv))
+    for l, c in expected.items():
+        say("  label %d is new: %s voxels (%.1f um3)" % (l, format(c, ","), c * vv))
 
-    say("declaring the new count: setLabelCount(%d)" % new_label)
-    cc.setLabelCount(new_label)
+    # ---- STEP 3: numpy -> Channel (route B, first half) ---------------------
+    say("\n--- step 3: numpy -> a temporary Channel ---")
+    tmp = Channel()
+    tmp.setAsTemporaryObject()
+    tmp.copyShapeFromStructuredGrid(cc)
+    if not tmp.initializeDataForUCHAR():
+        say("FAIL: could not allocate the UCHAR channel.")
+        return
+    tmp.setAsTemporaryObject(False)
+    made.append(tmp)
+    say("channel allocated: %dx%dx%d  spacing %.4f x %.4f x %.4f um"
+        % (tmp.getXSize(), tmp.getYSize(), tmp.getZSize(),
+           tmp.getXSpacing(), tmp.getYSpacing(), tmp.getZSpacing()))
+
+    carr = tmp.getNDArray()
+    carr[...] = labels
+    check = tmp.getNDArray()
+    channel_writable = bool((check == labels).all())
+    say("wrote the label array into the channel -> %s"
+        % ("stuck, channel arrays ARE writable" if channel_writable
+           else "LOST, channel arrays are copies too"))
+    if not channel_writable:
+        say("\nVERDICT: neither a Multi-ROI nor a Channel accepts a numpy array")
+        say("in place. The split must be rebuilt with Dragonfly's own calls.")
+        return
+    say("distinct values in the channel: %d (expect %d labels plus background)"
+        % (len(np.unique(check)), new_label))
+
+    # ---- STEP 4: Channel -> Multi-ROI (route B, second half) ---------------
+    say("\n--- step 4: MultiROI.fromChannel ---")
     try:
-        cc.setDataDirty()
-        say("setDataDirty() ok")
-    except Exception as exc:
-        say("setDataDirty() unavailable or failed (%s) -- continuing" % exc)
-
-    # ---- STEP 3: does the ANALYZER see the new objects? ---------------------
-    say("\n--- step 3: does the analyzer re-measure? ---")
-    say("getLabelCount() now reports %d (was %d)" % (cc.getLabelCount(), n0))
-
-    sizes_after = {i: cc.getLabelSize(i) for i in range(1, cc.getLabelCount() + 1)}
-    say("getLabelSize on the new labels: %s"
-        % ", ".join("%d=%s" % (l, format(sizes_after.get(l, -1), ","))
-                    for l in range(n0 + 1, new_label + 1)))
-
+        rebuilt = MultiROI()
+    except Exception:
+        try:
+            rebuilt = MultiROI(cc)
+        except Exception as exc:
+            say("FAIL: could not construct a MultiROI (%s)" % exc)
+            return
+    made.append(rebuilt)
     try:
-        m = tools.raw_measurements(cc, channel)
+        rebuilt.fromChannel(tmp)
+    except Exception:
+        say("fromChannel raised:")
+        say(traceback.format_exc())
+        say("\nVERDICT: route B's second half fails. Fall back to building each")
+        say("piece as a ROI via Channel.getAsROIWithinRange and inserting those.")
+        return
+
+    say("fromChannel returned. getLabelCount() = %d (expected %d)"
+        % (rebuilt.getLabelCount(), new_label))
+
+    # ---- STEP 5: does the ANALYZER measure it? -----------------------------
+    say("\n--- step 5: does the analyzer measure the rebuilt Multi-ROI? ---")
+    try:
+        m = tools.raw_measurements(rebuilt, channel)
         counts = m["voxel_count"]
         say("analyzer returned %d labels" % len(counts))
-        ok_len = len(counts) >= new_label
-        say("expected at least %d -> %s" % (new_label, "OK" if ok_len else "TOO FEW"))
-        for l in range(n0 + 1, new_label + 1):
-            if l <= len(counts):
-                say("  new label %d: %s voxels, %.1f um3, sphericity %.3f"
-                    % (l, format(int(counts[l - 1]), ","),
-                       counts[l - 1] * vv, m["sphericity"][l - 1]))
-        say("  original label %d now: %s voxels (%.1f um3), was %s (%.1f um3)"
-            % (target, format(int(counts[target - 1]), ","),
-               counts[target - 1] * vv, format(target_vox, ","), target_vox * vv))
 
-        shrank = counts[target - 1] < target_vox
-        gained = ok_len and all(counts[l - 1] > 0 for l in range(n0 + 1, new_label + 1))
+        ok_count = len(counts) >= new_label
+        say("expected at least %d -> %s" % (new_label, "OK" if ok_count else "TOO FEW"))
+
+        agree = True
+        for l, want in expected.items():
+            if l <= len(counts):
+                got = int(counts[l - 1])
+                match = abs(got - want) <= max(1, want // 1000)
+                agree = agree and match
+                say("  new label %d: analyzer %s voxels vs numpy %s -> %s"
+                    % (l, format(got, ","), format(want, ","),
+                       "match" if match else "MISMATCH"))
+                say("     %.1f um3, sphericity %.3f, aspect %.2f"
+                    % (got * vv, m["sphericity"][l - 1], m["aspect_ratio"][l - 1]))
+            else:
+                agree = False
+                say("  new label %d: MISSING from the analyzer" % l)
+
+        if target <= len(counts):
+            got = int(counts[target - 1])
+            match = abs(got - kept_count) <= max(1, kept_count // 1000)
+            agree = agree and match
+            say("  label %d: analyzer %s voxels vs numpy %s -> %s"
+                % (target, format(got, ","), format(kept_count, ","),
+                   "match" if match else "MISMATCH"))
+
+        total_before = sum(cc.getLabelSize(i) for i in range(1, n0 + 1))
+        total_after = int(counts.sum())
+        say("  total labelled voxels: %s before, %s after (should be equal)"
+            % (format(total_before, ","), format(total_after, ",")))
+
         say("")
-        if shrank and gained:
-            say("VERDICT: WORKS. The analyzer re-measured the rewritten labels.")
-            say("The split belongs in Dragonfly and nothing downstream changes.")
-        elif not shrank:
-            say("VERDICT: the original label did not shrink, so the analyzer is")
-            say("reading stale data. Use the insertLabeledMultiROI route instead.")
+        if ok_count and agree:
+            say("VERDICT: ROUTE B WORKS. numpy -> Channel -> MultiROI.fromChannel,")
+            say("and the analyzer measures the result correctly. The split belongs")
+            say("in Dragonfly and nothing downstream has to change.")
         else:
-            say("VERDICT: new labels came back empty. Use the insertLabeledMultiROI")
-            say("route instead.")
+            say("VERDICT: route B builds the object but the measurements do not")
+            say("agree with numpy. Do not wire this in until that is understood.")
     except Exception:
         say("the analyzer raised:")
         say(traceback.format_exc())
-        say("VERDICT: cannot re-measure after a direct write.")
-
-    # ---- clean up ------------------------------------------------------------
-    try:
-        cc.deleteObject()
-        say("\nthrowaway Multi-ROI deleted. Nothing in the session was modified.")
-    except Exception as exc:
-        say("\ncould not delete the throwaway Multi-ROI: %s" % exc)
+        say("VERDICT: cannot measure a Multi-ROI built this way.")
 
 
 if __name__ == "__main__":

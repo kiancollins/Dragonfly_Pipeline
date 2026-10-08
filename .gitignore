@@ -34,3 +34,12 @@ references/*.pdf
 # Hand-made backups of the master, kept on disk. Git history already holds
 # every committed version, so committing a copy as well is noise.
 Dragonfly Analysis/output_data/master_spreadsheet_*.xlsx
+
+# Dragonfly session files. One is 1.2 GB, far past GitHub pre-receive limits,
+# and they are a GUI working state rather than a result.
+Sessions/
+*.ORSSession
+
+# Probe output. Regenerated on every run; the findings live in the commit message
+# and the module docstring.
+macros/probe_label_write.log
