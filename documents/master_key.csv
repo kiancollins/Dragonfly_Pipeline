@@ -7,7 +7,7 @@ type,"Fiber type, from the filename (Fiber1-1 -> 1)"
 n_sections,"Number of imaged sections of this fiber combined into this row (_01, _02, _03)"
 
 nuclei_per_mm,"Nuclei per mm of fiber: total nuclei / total length of all sections"
-mean_nucleoli_per_nucleus,"Average number of nucleoli linked to each nucleus"
+mean_nucleoli_per_nucleus,"Average number of nucleoli per nucleus, counting only nuclei that have at least one"
 %_nuclei_with_nucleoli,"Percent of nuclei with at least one nucleolus"
 %_excluded_nucleoli,"Percent of nucleoli excluded because they are not inside any nucleus (left out of every nucleolus measurement)"
 %_Peripheral,"Percent of nuclei with a peripheral fraction above 0.5"

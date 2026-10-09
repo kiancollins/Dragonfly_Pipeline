@@ -9,7 +9,7 @@ has_mask,"The fiber mask is used to find the centerline, tortuosity, and local r
 
 nuclei_per_mm,"Number of nuclei per mm of section length"
 n_nuclei,"The number of nuclei in the fiber"
-mean_nucleoli_per_nucleus,"Average number of nucleoli linked to each nucleus"
+mean_nucleoli_per_nucleus,"Average number of nucleoli per nucleus, counting only nuclei that have at least one"
 n_nucleoli,"The number of nucleoli inside a nucleus (excluded nucleoli are not counted)"
 %_nuclei_with_nucleoli,"Percent of nuclei with at least one nucleolus"
 #_nuclei_with_nucleoli,"Number of nuclei with at least one nucleolus"

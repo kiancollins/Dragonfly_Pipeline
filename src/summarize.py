@@ -68,7 +68,15 @@ def summarize_data(fiber: pd.DataFrame, nuclei: pd.DataFrame, nucleoli: pd.DataF
     result = {"nuclei_per_mm": per_mm(n),
               "n_nuclei": n}
 
-    result["mean_nucleoli_per_nucleus"] = float(nuclei["n_nucleoli"].mean()) if has_nucleoli else np.nan
+    # Averaged over nuclei that HAVE at least one nucleolus, not over every
+    # nucleus. Including the empty ones made this a blend of two different
+    # questions -- how many nucleoli a nucleus carries, and how often a nucleus
+    # carries any -- and the second one is already reported on its own as
+    # %_nuclei_with_nucleoli. n_with can be 0 on a section whose nucleolin stain
+    # failed (1_D3_L_Fiber7-2), so it is guarded rather than divided by.
+    result["mean_nucleoli_per_nucleus"] = (
+        float(nuclei.loc[nuclei["n_nucleoli"] > 0, "n_nucleoli"].mean())
+        if has_nucleoli and n_with else np.nan)
     result["n_nucleoli"] = n_nucleoli
     result["%_nuclei_with_nucleoli"] = pct(n_with) if has_nucleoli else np.nan
     result["#_nuclei_with_nucleoli"] = n_with
@@ -213,7 +221,12 @@ def combine_sections(sections: pd.DataFrame) -> dict:
 
     # Nuclei and nucleoli -----------------------------------------------
     row["nuclei_per_mm"] = per(n, length_mm)
-    row["mean_nucleoli_per_nucleus"] = weighted("mean_nucleoli_per_nucleus", nuclei_w)
+    # Weighted by the nuclei the section's mean was actually taken over, which is
+    # now the ones WITH a nucleolus, not all of them. Using n_nuclei here would
+    # over-weight a section where few nuclei had any. weighted() drops zero-weight
+    # sections, so a section with no nucleoli falls out instead of poisoning the row.
+    row["mean_nucleoli_per_nucleus"] = weighted("mean_nucleoli_per_nucleus",
+                                                column("#_nuclei_with_nucleoli"))
     row["%_nuclei_with_nucleoli"] = per(total("#_nuclei_with_nucleoli"), n, 100)
     # excluded / ALL nucleoli found -- n_nucleoli holds only the kept ones
     row["%_excluded_nucleoli"] = per(total("#_excluded_nucleoli"),
