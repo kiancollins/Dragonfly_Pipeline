@@ -748,6 +748,51 @@ def format_report(report: dict, stages: tuple, master_ok, seconds: float, note: 
     return "\n".join(lines)
 
 
+# A section is "failed" on exactly the terms format_report already uses, so the
+# table and the CSV can never disagree about what went wrong. "not run" is excluded
+# on purpose: it is the consequence of an earlier stage failing, not a second fault,
+# and recording it would bury the real cause under follow-on noise.
+NOT_A_FAILURE = ("ok", "skipped_existing", "not run")
+
+
+def record_failures(report: dict, stages: tuple, run_id: str) -> None:
+    """ Append every failed section-stage to output_data/run_failures.csv.
+
+        run_history only ever gets a row for a section that SUCCEEDED, so without
+        this a failure leaves nothing in output_data: a section that crashed is
+        indistinguishable from one that was never run. Found on 2026-10-08, when
+        1_D3_L_Fiber7-2_02 died in analysis and the only durable record was a
+        timestamped _run folder nobody would think to open.
+
+        The full traceback already lives in the per-section run log. This records
+        WHICH log to read, not a copy of it.   """
+
+    rows = []
+    for stem, row in report.items():
+        for stage in stages:
+            value = row.get(stage, "not run")
+            if value in NOT_A_FAILURE:
+                continue
+            log = (PROJECT_ROOT / "Dragonfly Analysis" / "output_data" / "per_section"
+                   / stem / ("%s_run.log" % stem))
+            rows.append({"run_utc": datetime.utcnow().isoformat(timespec="seconds"),
+                         "run_id": run_id,
+                         "stem": stem,
+                         "stage": stage,
+                         "error": value,
+                         "log": str(log) if log.exists() else ""})
+    if not rows:
+        return
+    try:
+        sys.path.insert(0, str(PROJECT_ROOT / "src"))
+        from writing import append_failures
+        append_failures(rows)
+    except Exception as exc:
+        # Never let bookkeeping replace the real error. The report file and the
+        # per-section logs are already on disk by this point.
+        print("[record_failures] could not write the failures file: %s" % exc)
+
+
 def save_report(run_id: str, text: str) -> Path:
     """ Keep the end-of-run table in _run/<run_id>/run_report.txt -- terminal
         scrollback is not a record. Called on every way out of main(), including
@@ -857,6 +902,13 @@ def main(argv: list[str] = None) -> int:
         text = format_report(report, stages, master_ok, time.time() - started, note)
         print(text)
         save_report(run_id, text)
+
+        # The same report, as rows in output_data, so a failure is visible without
+        # knowing which timestamped _run folder to dig into. Here rather than in
+        # the analysis stage because this covers every stage: a section that dies
+        # in Fiji or Dragonfly never reaches analysis and would otherwise leave no
+        # trace outside the terminal.
+        record_failures(report, stages, run_id)
 
 
 if __name__ == "__main__":

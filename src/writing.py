@@ -15,6 +15,12 @@ PROJECT_ROOT = Path(__file__).parent.parent
 OUTPUT_DIR = PROJECT_ROOT / "Dragonfly Analysis" / "output_data"
 MASTER_XLSX = OUTPUT_DIR / "master_spreadsheet.xlsx"
 HISTORY_CSV = OUTPUT_DIR / "run_history.csv"
+# Every section that did NOT finish a stage. run_history only ever gets a row for
+# a section that succeeded, so before this file existed a failure left no trace in
+# output_data at all -- a section that crashed looked exactly like one that was
+# never run. The full traceback is still in per_section/<stem>/<stem>_run.log; this
+# is the index that says which logs to go and read.
+FAILURES_CSV = OUTPUT_DIR / "run_failures.csv"
 # output_data holds two folders, not a pile of section folders:
 #   per_section/<stem>/   one folder per imaged section -- its summary row, the
 #                         enriched tables, the centerline and the run log
@@ -24,6 +30,7 @@ FIBERS_DIR = OUTPUT_DIR / "per_fiber"
 
 SUMMARY_TAB = "Fiber_Summary"
 DUPLICATE_TAB = "Duplicates"
+FAILURES_TAB = "Failures"
 
 # The last columns of every summary row, in order. build_summary_row writes them
 # there; rebuild_master uses this list only so summaries written before a column
@@ -254,6 +261,35 @@ def append_history(row: dict) -> Path:
     return HISTORY_CSV
 
 
+def append_failures(rows: list) -> Path:
+    """ Record every section that failed a stage, one row per failure.
+
+        Same read-concat-write as append_history, for the same reason: pd.concat
+        aligns on column NAMES, so adding a field later cannot push old rows under
+        the wrong header.
+
+        Each row carries run_utc, run_id, stem, stage, error and log. `log` is the
+        per-section run log holding the full traceback -- the point of this file is
+        to tell you which log to open, not to duplicate it.
+
+        Never raises. It is called from the orchestrator's finally block, where a
+        run has usually already gone wrong, and a failure to record a failure must
+        not replace the real error with a different one.   """
+
+    if not rows:
+        return FAILURES_CSV
+    try:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        new = pd.DataFrame(rows)
+        if FAILURES_CSV.exists():
+            new = pd.concat([pd.read_csv(FAILURES_CSV), new], ignore_index=True)
+        write_atomically(FAILURES_CSV, lambda tmp: new.to_csv(tmp, index=False))
+        print("[append_failures] %d failure(s) -> %s" % (len(rows), FAILURES_CSV.name))
+    except Exception as exc:
+        print("[append_failures] could not record failures: %s" % exc)
+    return FAILURES_CSV
+
+
 def _locked_message() -> str:
     lock = MASTER_XLSX.with_name("~$" + MASTER_XLSX.name)
     hint = " -- Excel's lock file is sitting next to it" if lock.exists() else ""
@@ -361,6 +397,16 @@ def rebuild_master() -> Path:
             duplicates = order_columns(history[history["stem"].isin(repeated)]
                                        .sort_values(["stem", "run_utc"]))
 
+    # Surfaced in the workbook, not just in a CSV, because the workbook is what
+    # actually gets opened. A failed section is otherwise invisible here: it has no
+    # summary row, so it cannot be told apart from one that was never run.
+    failures = pd.DataFrame()
+    if FAILURES_CSV.exists():
+        try:
+            failures = pd.read_csv(FAILURES_CSV)
+        except Exception as exc:
+            print(f"[rebuild_master] could not read {FAILURES_CSV.name}: {exc}")
+
     def write_workbook(target):
         with pd.ExcelWriter(target, engine="openpyxl", mode="w") as writer:
             # stem stays in the per-section files but never reaches the workbook:
@@ -372,6 +418,11 @@ def rebuild_master() -> Path:
             if not duplicates.empty:
                 duplicates.drop(columns=[ID_COL], errors="ignore") \
                           .to_excel(writer, sheet_name=DUPLICATE_TAB, index=False)
+            if not failures.empty:
+                failures.to_excel(writer, sheet_name=FAILURES_TAB, index=False)
+                sheet = writer.sheets[FAILURES_TAB]
+                for col, width in (("C", 30), ("D", 12), ("E", 60), ("F", 60)):
+                    sheet.column_dimensions[col].width = width
 
     # Built in a temporary file and swapped in only once complete, so an error, a
     # crash, or Excel opening the workbook part-way through a long run leaves the
@@ -385,6 +436,9 @@ def rebuild_master() -> Path:
     if not duplicates.empty:
         note = (f" | {DUPLICATE_TAB}: {duplicates['stem'].nunique()} fiber(s) "
                 f"re-run, {len(duplicates)} rows")
+    if not failures.empty:
+        note += (f" | {FAILURES_TAB}: {len(failures)} recorded, "
+                 f"{failures['stem'].nunique()} section(s)")
     print(f"[rebuild_master] {n_sections} sections -> {len(current)} fibers -> "
           f"{FIBERS_DIR.name}/ and {MASTER_XLSX.name}{note}")
     return MASTER_XLSX
