@@ -40,7 +40,7 @@ import df_segmentation_tools
 # class agrees with the WRONG order to 0.01%, which is how this got called
 # backwards once already.
 SF_MODEL_ID = "c41758cfa71611f18aa0fa756ed9a1e2"   # SF_model1_12: fiber + nuclei, 1 input  [dapi]
-N_MODEL_ID  = "982e291cad3a11f18cf7fa756ed9a1e2"   # N_model1_12: nucleoli, 2 inputs [nucleolin, dapi]
+N_MODEL_ID  = "3da768abb90f11f1bae5c37be78c3471"   # N_model1_16: nucleoli, 2 inputs [nucleolin, dapi]
 
 JOB_PATH_ENV = "MYO_JOB"
 DEFAULT_JOB = (r"C:\Users\Dreyer Lab\Desktop\3D_Analysis_Pipeline"

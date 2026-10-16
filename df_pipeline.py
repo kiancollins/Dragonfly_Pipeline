@@ -59,7 +59,7 @@ SPLIT_METHOD      = "cc"     # NOT watershed -- see CURRENT_STATE on fused nucle
 NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
 FIBER_DEBRIS_UM3  = 100.0
 SF_MODEL_ID       = "c41758cfa71611f18aa0fa756ed9a1e2"   # SF_model1_12, [dapi]
-N_MODEL_ID        = "982e291cad3a11f18cf7fa756ed9a1e2"   # N_model1_12, [nucleolin, dapi]
+N_MODEL_ID        = "3da768abb90f11f1bae5c37be78c3471"   # N_model1_16, [nucleolin, dapi]
 
 # The macro appends these to the ND2 stem. Defined at Dragonfly_Split_Images.ijm:55-58.
 DAPI_TOKEN = "-DAPI"
