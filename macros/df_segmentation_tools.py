@@ -127,7 +127,8 @@ def contour_mesh(roi, title, isovalue=50.0, sampling=4, opacity=0.1):
         return None
 
 
-FAST_SPLIT_ERODE_LAYERS = 30     # saturates: anything past ~25 gives the same seeds
+FAST_SPLIT_ERODE_LAYERS = 20     # Dragonfly's default. Measured to saturate past
+                                 # ~25, so this sits just below that point
 FAST_SPLIT_RESERVE_LAYERS = 4    # the parameter that actually controls seed size
 
 

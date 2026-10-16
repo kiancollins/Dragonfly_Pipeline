@@ -68,7 +68,10 @@ DATA_DIR = PROJECT_ROOT / "data"
 # and fuses anything sharing a voxel. "watershed" seeds on peak SPACING and cuts long
 # nuclei in half -- kept only for comparison. See df_segmentation_tools.fast_split.
 SPLIT_METHOD      = "fastsplit"
-FAST_SPLIT_ERODE_LAYERS   = 30    # saturates past ~25; reserve is the real control
+FAST_SPLIT_ERODE_LAYERS   = 20    # Dragonfly's own default. NOTE: measured to
+                                  # saturate past ~25, so 20 sits just BELOW that
+                                  # and may not reach every neck. Reserve is still
+                                  # the real control; raise this if necks survive.
 FAST_SPLIT_RESERVE_LAYERS = 4     # lower splits more aggressively
 FAST_SPLIT_NON_HOMOGENEOUS = True # seed cleanup, for objects of varied shape and size
 NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
