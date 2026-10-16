@@ -196,19 +196,54 @@ def phase_import(st):
                  (p.getXSize(), p.getYSize(), p.getZSize()), "same as DAPI")
 
 
+def stamp_provenance(st, seg, model, inputs, model_id):
+    """ Write which model made this segmentation onto the segmentation itself.
+
+        Dragonfly records this NOWHERE. A saved .ORSObject contains the title, the
+        voxel spacing and the orientation, and no reference to the model at all --
+        checked by searching a 13 MB N_seg for the model name and GUID, zero hits.
+        The only automatic trace is the GUID in Dragonfly's ActionLog, which is a
+        rolling file that turns over, so a session from a few weeks ago is simply
+        unanswerable.
+
+        setUserInfo comes from Managed, which MultiROI inherits through
+        StructuredGrid and Node, and a saved file already carries a <UserInfo>
+        element, so what is written here persists with the object and travels with
+        the session.
+
+        Read it back in Dragonfly's console with getUserInfoAsArray(), which
+        returns flattened key, value pairs.
+
+        The channel ORDER is stamped alongside the model because it changes the
+        result as much as the model does and is just as invisible afterwards --
+        see the note above N_MODEL_ID.
+
+        Non-fatal: provenance is bookkeeping and must never cost a segmentation. """
+    try:
+        seg.setUserInfo("model_name", str(model.getName()))
+        seg.setUserInfo("model_id", str(model_id))
+        seg.setUserInfo("model_inputs", ", ".join(inputs))
+        seg.setUserInfo("stem", st.stem)
+        seg.setUserInfo("segmented_utc", datetime.utcnow().isoformat(timespec="seconds"))
+    except Exception as exc:
+        st.log("could not stamp provenance (not fatal): %s" % exc)
+
+
 def phase_segment(st):
     st.beat("segment")
     from ORSServiceClass.segmentation.model.aiinterfacemethods import AIInterfaceMethods
 
     mgr = AIInterfaceMethods.getAIModelsManager()
 
-    sf = AIInterfaceMethods.getAIModel(mgr, st.job.get("sf_model_id", SF_MODEL_ID))
-    st.log("SF model: %s" % sf.getName())
+    sf_id = st.job.get("sf_model_id", SF_MODEL_ID)
+    sf = AIInterfaceMethods.getAIModel(mgr, sf_id)
+    st.log("SF model: %s  (%s)" % (sf.getName(), sf_id))
     seg = AIInterfaceMethods.applyModel(sf, mgr, inputs=[st.channels["dapi"]], mask=None,
                                         useMarkedSlices=False,
                                         inputSettings=sf.getMultiSliceSettings(), progress=None)
     seg.setAsTemporaryObject(False)
     seg.setTitle("%s_SF_seg" % st.stem)
+    stamp_provenance(st, seg, sf, ["DAPI"], sf_id)
     seg.publish()
     st.segs["sf"] = seg
     _report_classes(st, seg, "SF")
@@ -217,13 +252,15 @@ def phase_segment(st):
                  df_segmentation_tools.class_index(seg, want) is not None, want, "present")
 
     if st.job["do_nucleoli"] and "nucleolin" in st.channels:
-        nm = AIInterfaceMethods.getAIModel(mgr, st.job.get("n_model_id", N_MODEL_ID))
-        st.log("N model: %s  (inputs = [NUCLEOLIN, DAPI])" % nm.getName())
+        n_id = st.job.get("n_model_id", N_MODEL_ID)
+        nm = AIInterfaceMethods.getAIModel(mgr, n_id)
+        st.log("N model: %s  (%s)  (inputs = [NUCLEOLIN, DAPI])" % (nm.getName(), n_id))
         nseg = AIInterfaceMethods.applyModel(
             nm, mgr, inputs=[st.channels["nucleolin"], st.channels["dapi"]], mask=None,
             useMarkedSlices=False, inputSettings=nm.getMultiSliceSettings(), progress=None)
         nseg.setAsTemporaryObject(False)
         nseg.setTitle("%s_N_seg" % st.stem)
+        stamp_provenance(st, nseg, nm, ["NUCLEOLIN", "DAPI"], n_id)
         nseg.publish()
         st.segs["n"] = nseg
         _report_classes(st, nseg, "N")
@@ -321,6 +358,24 @@ def phase_mask(st):
     df_segmentation_tools.export_mask(st.segs["sf"], "Fiber", path)
     st.artifacts["mask_dat"] = path
     st.artifacts["mask_raw"] = path[:-4] + ".raw"
+
+    # The NUCLEUS class as a second mask, so nuclei can be looked at and worked on
+    # OUTSIDE Dragonfly -- rendering them in Python, and the touching-nuclei
+    # splitting work in src/splitting.py. Exported HERE, before phase_objects, so
+    # it is the raw class with NO island removal: every blob is present and the
+    # debris floor stays a Python decision.
+    #
+    # Deliberately non-fatal. Nothing downstream reads this file -- the centerline
+    # and every measurement come from the fiber mask and the Multi-ROIs -- so a
+    # failure here must not cost a section that otherwise segmented fine.
+    if st.job.get("export_nuclei_mask", True):
+        nuclei_path = os.path.join(st.out_dir, "nuclei_%s_raw.dat" % st.stem)
+        try:
+            df_segmentation_tools.export_mask(st.segs["sf"], "Nucleus", nuclei_path)
+            st.artifacts["nuclei_mask_dat"] = nuclei_path
+            st.artifacts["nuclei_mask_raw"] = nuclei_path[:-4] + ".raw"
+        except Exception as exc:
+            st.log("could not export the nuclei mask (not fatal): %s" % exc)
 
 
 # --------------------------------------------------------------------- main --
