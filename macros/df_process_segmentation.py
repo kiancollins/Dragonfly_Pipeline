@@ -319,10 +319,21 @@ def phase_objects(st):
         "non_homogeneous": st.job.get("fast_split_non_homogeneous", True),
     }
 
+    # Nucleoli stay on connected components. Fast Split ERODES, and a nucleolus is
+    # far too small to survive it: the median one is 1.70 um across, which is 10.5
+    # voxels in xy but only 4.2 voxels in z. Erode 20 layers and there is nothing
+    # left. Measured on 2026-10-16 with erode 20 / reserve 4: nucleoli dropped
+    # 46 -> 38 and 43 -> 31, total nucleolar volume fell 14% and 62%, and the
+    # smallest surviving object came out at 0.00 um3 -- fragments, not objects.
+    #
+    # Nuclei are ~9 um ESD and have the depth to take it. Nucleoli do not, and they
+    # are near-spherical and rarely fused anyway, so there is nothing to gain.
+    nucleoli_method = st.job.get("nucleoli_split_method", "cc")
+
     plan = [("fiber", st.segs["sf"], "Fiber", st.job["fiber_debris_um3"], "cc"),
             ("nuclei", st.segs["sf"], "Nucleus", st.job["nuclei_debris_um3"], method)]
     if "n" in st.segs:
-        plan.append(("nucleoli", st.segs["n"], "Nucleolus", 1.0, method))
+        plan.append(("nucleoli", st.segs["n"], "Nucleolus", 1.0, nucleoli_method))
 
     # A kept session (cleanup_session false) holds, per fiber: the two input
     # images, both segmentations, a contour mesh of the fiber ROI, and the

@@ -68,6 +68,10 @@ DATA_DIR = PROJECT_ROOT / os.environ.get("MYO_DATA_DIR", "data")
 # and fuses anything sharing a voxel. "watershed" seeds on peak SPACING and cuts long
 # nuclei in half -- kept only for comparison. See df_segmentation_tools.fast_split.
 SPLIT_METHOD      = "fastsplit"
+# Nucleoli are NOT fast split. A median nucleolus is 1.70 um across -- 4.2 voxels
+# deep at this z spacing -- so eroding 20 layers destroys it. Measured: counts fell
+# 46->38 and 43->31, nucleolar volume fell 14% and 62%.
+NUCLEOLI_SPLIT_METHOD = "cc"
 FAST_SPLIT_ERODE_LAYERS   = 20    # Dragonfly's own default. NOTE: measured to
                                   # saturate past ~25, so 20 sits just BELOW that
                                   # and may not reach every neck. Reserve is still
@@ -341,6 +345,7 @@ def write_jobs(stems: list[str], run_id: str, keep_session: bool = True) -> Path
             "out_dir": str(out_dir),
             "run_dir": str(run_dir),
             "split_method": SPLIT_METHOD,
+            "nucleoli_split_method": NUCLEOLI_SPLIT_METHOD,
             "fast_split_erode_layers": FAST_SPLIT_ERODE_LAYERS,
             "fast_split_reserve_layers": FAST_SPLIT_RESERVE_LAYERS,
             "fast_split_non_homogeneous": FAST_SPLIT_NON_HOMOGENEOUS,
