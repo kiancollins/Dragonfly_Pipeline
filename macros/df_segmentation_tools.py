@@ -127,8 +127,64 @@ def contour_mesh(roi, title, isovalue=50.0, sampling=4, opacity=0.1):
         return None
 
 
+FAST_SPLIT_ERODE_LAYERS = 30     # saturates: anything past ~25 gives the same seeds
+FAST_SPLIT_RESERVE_LAYERS = 4    # the parameter that actually controls seed size
+
+
+def fast_split(roi, erode_layers=FAST_SPLIT_ERODE_LAYERS,
+               reserve_layers=FAST_SPLIT_RESERVE_LAYERS,
+               non_homogeneous=True, tag=""):
+    """ Separate touching objects by EROSION. Dragonfly 2027.1 and later only.
+
+        Why this and not computeAdaptiveWatershed: that seeds from local maxima of a
+        distance map with a minimum SPACING, and spacing cannot tell one long
+        nucleus from two close ones -- a long nucleus's distance map is a ridge,
+        several maxima land along it, and it gets cut in half. Erosion keys on how
+        THIN the neck is instead: a narrow waist disappears after a few layers while
+        a long nucleus survives, because erosion peels uniformly from the surface.
+
+        erode_layers      how far erosion is allowed to go. It SATURATES -- once
+                          every object is down to its reserved core there is nothing
+                          left to remove, so 30 and 1000 behave identically.
+                          Measured: 25 and above give the same result.
+        reserve_layers    the real control. Lower erodes further before stopping, so
+                          necks break more easily (more splits). Higher leaves fatter
+                          seeds and splits less.
+        non_homogeneous   Dragonfly's 'Non-homogeneous shapes'. Opens the SEEDS
+                          (erode twice, dilate twice) with a 3x3x1 cross to drop
+                          ill-defined ones. In-plane only, so it never eats through
+                          the thin z axis of these voxels. On, because nuclei vary a
+                          lot in shape -- one section measured 31 flattened against
+                          28 elongated.
+
+        NOT exposed: Dragonfly's 'Filter data before split'. That smooths the input
+        with a 5x5x5 Gaussian at sigma 2 VOXELS and re-thresholds at 0.5, and the
+        split is then computed from the smoothed copy, so the measurements come off
+        smoothed data. Measured on 1_BL_R_Fiber1-1_01: total volume -1.8%, median
+        object 358.0 -> 346.5 um3, and the object count moved 82 -> 83 on its own.
+        Volume is the calibration anchor and the dataset is a baseline-vs-day-3
+        comparison, so a systematic 1.8% shift on only the newer sections would be
+        indistinguishable from a real effect. Seed-level cleanup is what
+        over-segmentation actually needs, and non_homogeneous does that for free.
+
+        Returns the per-object MultiROI, or None if the GPGPU call fails. """
+
+    from ORSServiceClass.gpgpuoperations.gpgpufastsplit import GpgpuFastSplit
+
+    out = GpgpuFastSplit.fastSplit(roi, erode_layers, reserve_layers,
+                                   non_homogeneous, True)   # always fully expand
+    if out is None:
+        print("%s fast split: returned nothing (erode=%d reserve=%d)"
+              % (tag, erode_layers, reserve_layers))
+        return None
+    print("%s fast split: erode %d, reserve %d, non-homogeneous %s -> %d objects"
+          % (tag, erode_layers, reserve_layers, non_homogeneous, out.getLabelCount()))
+    return out
+
+
 def objects(multiroi, class_name, channel, tag="", floor_um=5.0,
-            min_volume_um3=None, separate=False, cleanup=False, mesh_title=None):
+            min_volume_um3=None, separate=False, cleanup=False, mesh_title=None,
+            method=None, fast_split_params=None):
     """ Pull one class out as an ROI, split it into per-object components, and
         summarise the size distribution. Returns the per-object MultiROI.
 
@@ -136,9 +192,17 @@ def objects(multiroi, class_name, channel, tag="", floor_um=5.0,
         measured, which is where the cost is -- on 18-11 it takes the fiber class
         from 1069 objects to 6. Loose by design; see NUCLEI_DEBRIS_UM3.
 
-        separate=True splits touching objects with an adaptive watershed instead of
-        plain connected components. Use it for NUCLEI and NUCLEOLI. Do NOT use it for
-        the fiber, which is meant to be one object.
+        method picks how touching objects are separated. Use a splitting method for
+        NUCLEI and NUCLEOLI, never for the fiber, which is meant to be one object.
+            "cc"         plain connected components: anything sharing a voxel is one
+                         object. Undercounts fused nuclei and drags their centre of
+                         mass, which feeds the fiber axis and every radial distance.
+            "fastsplit"  erosion-based separation (Dragonfly 2027.1+). See fast_split.
+            "watershed"  computeAdaptiveWatershed. Kept for comparison only: it seeds
+                         on peak SPACING, which cuts long nuclei in half.
+
+        separate is the old boolean and still works: True means "watershed", False
+        means "cc". method wins when both are given.
 
         cleanup=True deletes the intermediate class ROI once the objects are built.
         Leave it False when working interactively (you may want the ROI); df_process_segmentation
@@ -157,24 +221,46 @@ def objects(multiroi, class_name, channel, tag="", floor_um=5.0,
     if mesh_title:
         contour_mesh(roi, mesh_title)
 
-    if separate:
-        # SPLITS TOUCHING OBJECTS. Plain connected components fuses two nuclei that
-        # share a voxel into one, which silently undercounts and drags the centre of
-        # mass -- and COM feeds the fiber axis, radial distance and the nucleolus join.
-        #
+    if method is None:
+        method = "watershed" if separate else "cc"
+
+    cc = None
+    if method == "fastsplit":
+        cc = fast_split(roi, tag="%s %s" % (tag, class_name),
+                        **(fast_split_params or {}))
+        if cc is None:
+            # Falling back rather than failing: a section is worth more than a
+            # splitting method, and the log plus the method stamp below say which
+            # one actually ran, so a fallback can never be mistaken for a split.
+            print("%s: fast split failed, falling back to connected components" % tag)
+            method = "cc"
+
+    elif method == "watershed":
         # computeAdaptiveWatershed does the lab's whole manual sequence in one call:
         # Euclidean distance map -> peak_local_max(min_distance=1) for seeds ->
         # invert the map -> watershed. Equivalent to Create mapping of > Distance map,
         # Modify and Transform > Invert, Create seeds for watersheds (1 px),
         # Connected Components 3D, then Watershed Transform.
+        #
+        # Kept only so the two can be compared. Its seeding is anisotropy-blind --
+        # min_distance is in VOXELS, 0.1615 um across but 0.4 um deep -- and spacing
+        # cannot separate a long nucleus from a close pair.
         cc = OrsVolumeROITools.computeAdaptiveWatershed(roi, 0, None)
         if cc is None:
             print("%s: adaptive watershed returned nothing, falling back to "
                   "connected components" % tag)
-            separate = False
-    if not separate:
+            method = "cc"
+
+    if cc is None:
         cc = OrsVolumeROITools.createLabeledROIFromROI(
                 aROI=roi, IProgress=None, includeDiagonal=False, perSlice=False)
+
+    # Which method actually produced these objects, on the objects themselves. The
+    # fallbacks above mean the requested method and the one that ran can differ.
+    try:
+        cc.setUserInfo("split_method", method)
+    except Exception:
+        pass
 
     if cleanup:
         discard(roi)          # cc is independent of it; regenerable via getLabelAsROI

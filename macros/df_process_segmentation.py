@@ -280,12 +280,22 @@ def _report_classes(st, seg, tag):
 def phase_objects(st):
     st.beat("objects")
     dapi = st.channels["dapi"]
-    sep = st.job["split_method"] != "cc"
 
-    plan = [("fiber", st.segs["sf"], "Fiber", st.job["fiber_debris_um3"], False),
-            ("nuclei", st.segs["sf"], "Nucleus", st.job["nuclei_debris_um3"], sep)]
+    # "cc" | "fastsplit" | "watershed" -- see df_segmentation_tools.objects. The
+    # fiber never splits whatever this says; it is meant to be a single object.
+    method = st.job.get("split_method", "cc")
+    fs_params = {
+        "erode_layers": st.job.get("fast_split_erode_layers",
+                                   df_segmentation_tools.FAST_SPLIT_ERODE_LAYERS),
+        "reserve_layers": st.job.get("fast_split_reserve_layers",
+                                     df_segmentation_tools.FAST_SPLIT_RESERVE_LAYERS),
+        "non_homogeneous": st.job.get("fast_split_non_homogeneous", True),
+    }
+
+    plan = [("fiber", st.segs["sf"], "Fiber", st.job["fiber_debris_um3"], "cc"),
+            ("nuclei", st.segs["sf"], "Nucleus", st.job["nuclei_debris_um3"], method)]
     if "n" in st.segs:
-        plan.append(("nucleoli", st.segs["n"], "Nucleolus", 1.0, sep))
+        plan.append(("nucleoli", st.segs["n"], "Nucleolus", 1.0, method))
 
     # A kept session (cleanup_session false) holds, per fiber: the two input
     # images, both segmentations, a contour mesh of the fiber ROI, and the
@@ -293,11 +303,11 @@ def phase_objects(st):
     # and the fiber objects are released.
     keep = not st.job.get("cleanup_session", False)
 
-    for kind, seg, class_name, debris, separate in plan:
+    for kind, seg, class_name, debris, split_method in plan:
         cc = df_segmentation_tools.objects(seg, class_name, dapi, tag=st.stem,
                                 floor_um=(50.0 if kind == "fiber" else 5.0),
-                                min_volume_um3=debris, separate=separate,
-                                cleanup=True,
+                                min_volume_um3=debris, method=split_method,
+                                fast_split_params=fs_params, cleanup=True,
                                 mesh_title=("%s_fiber_mesh" % st.stem
                                             if keep and kind == "fiber" else None))
         if cc is None:

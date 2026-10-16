@@ -42,11 +42,19 @@ STATUS_FILE = PROJECT_ROOT / "macros" / "fiji_status.json"
 FIJI_EXE    = Path(r"C:\Users\Dreyer Lab\Fiji\fiji-windows-x64.exe")
 SPLIT_MACRO = MACROS / "Dragonfly_Split_Images.ijm"
 
-DRAGONFLY_EXE = Path(r"C:\Users\Dreyer Lab\Desktop\Dragonfly\Dragonfly.exe")
+# Dragonfly 2027.1. The two must stay in step: -play_macro only loads from the
+# macros folder belonging to the version being launched, so pointing the exe at one
+# version and the macro folder at another silently runs nothing.
+#
+# 2025.1 is still installed at ...\Desktop\Dragonfly for comparison runs. Switching
+# back means changing BOTH lines. Checked before the move: SF_model1_12 and
+# N_model1_16 are present in 2027's model library under the same ids, which was the
+# main migration risk since the deep model file format changed in this release.
+DRAGONFLY_EXE = Path(r"C:\Users\Dreyer Lab\Desktop\Dragonfly_2027\Dragonfly.exe")
 
 # Where Dragonfly keeps macros. -play_macro can only load from here.
 DF_MACROS_DIR = (Path(os.environ["LOCALAPPDATA"])
-                 / "Comet" / "Dragonfly2025.1"
+                 / "Comet" / "Dragonfly2027.1"
                  / "pythonUserExtensions" / "Macros")
 
 # Dragonfly writes each section's CSVs, mask and segmentations here, one
@@ -55,7 +63,14 @@ DATA_DIR = PROJECT_ROOT / "data"
 
 # Job defaults. Named here so every knob the Dragonfly stage turns is
 # visible in one place, matching python_analysis.py's Parameters block.
-SPLIT_METHOD      = "cc"     # NOT watershed -- see CURRENT_STATE on fused nuclei
+# "fastsplit" | "cc" | "watershed". fastsplit separates touching nuclei by EROSION
+# (Dragonfly 2027.1+), which keys on how thin the neck is. "cc" was the old default
+# and fuses anything sharing a voxel. "watershed" seeds on peak SPACING and cuts long
+# nuclei in half -- kept only for comparison. See df_segmentation_tools.fast_split.
+SPLIT_METHOD      = "fastsplit"
+FAST_SPLIT_ERODE_LAYERS   = 30    # saturates past ~25; reserve is the real control
+FAST_SPLIT_RESERVE_LAYERS = 4     # lower splits more aggressively
+FAST_SPLIT_NON_HOMOGENEOUS = True # seed cleanup, for objects of varied shape and size
 NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
 FIBER_DEBRIS_UM3  = 100.0
 SF_MODEL_ID       = "c41758cfa71611f18aa0fa756ed9a1e2"   # SF_model1_12, [dapi]
@@ -323,6 +338,9 @@ def write_jobs(stems: list[str], run_id: str, keep_session: bool = True) -> Path
             "out_dir": str(out_dir),
             "run_dir": str(run_dir),
             "split_method": SPLIT_METHOD,
+            "fast_split_erode_layers": FAST_SPLIT_ERODE_LAYERS,
+            "fast_split_reserve_layers": FAST_SPLIT_RESERVE_LAYERS,
+            "fast_split_non_homogeneous": FAST_SPLIT_NON_HOMOGENEOUS,
             "nuclei_debris_um3": NUCLEI_DEBRIS_UM3,
             "fiber_debris_um3": FIBER_DEBRIS_UM3,
             "sf_model_id": SF_MODEL_ID,
