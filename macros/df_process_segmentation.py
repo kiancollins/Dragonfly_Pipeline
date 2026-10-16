@@ -196,6 +196,31 @@ def phase_import(st):
                  (p.getXSize(), p.getYSize(), p.getZSize()), "same as DAPI")
 
 
+def one_segmentation(result, st, tag):
+    """ applyModel's return changed shape in Dragonfly 2027.1.
+
+        2025.1 returned a single segmentation. 2027.1 returns a LIST, because that
+        release added applying several trained models at once -- its own docstring
+        now says "The model output(s)" while still claiming a StructuredGrid rtype.
+        Unhandled, this surfaces as
+
+            AttributeError: 'list' object has no attribute 'setAsTemporaryObject'
+
+        which is what both sections failed with on the first 2027 run.
+
+        Accepts either shape so the macro runs on both versions. We apply exactly
+        one model per call, so more than one output means an assumption broke and
+        it is worth saying so rather than silently taking the first.   """
+    if not isinstance(result, (list, tuple)):
+        return result
+    if not result:
+        raise RuntimeError("%s: applyModel returned an empty list" % tag)
+    if len(result) > 1:
+        st.log("%s: applyModel returned %d outputs for one model, using the first"
+               % (tag, len(result)))
+    return result[0]
+
+
 def stamp_provenance(st, seg, model, inputs, model_id):
     """ Write which model made this segmentation onto the segmentation itself.
 
@@ -241,6 +266,7 @@ def phase_segment(st):
     seg = AIInterfaceMethods.applyModel(sf, mgr, inputs=[st.channels["dapi"]], mask=None,
                                         useMarkedSlices=False,
                                         inputSettings=sf.getMultiSliceSettings(), progress=None)
+    seg = one_segmentation(seg, st, "SF model")
     seg.setAsTemporaryObject(False)
     seg.setTitle("%s_SF_seg" % st.stem)
     stamp_provenance(st, seg, sf, ["DAPI"], sf_id)
@@ -258,6 +284,7 @@ def phase_segment(st):
         nseg = AIInterfaceMethods.applyModel(
             nm, mgr, inputs=[st.channels["nucleolin"], st.channels["dapi"]], mask=None,
             useMarkedSlices=False, inputSettings=nm.getMultiSliceSettings(), progress=None)
+        nseg = one_segmentation(nseg, st, "N model")
         nseg.setAsTemporaryObject(False)
         nseg.setTitle("%s_N_seg" % st.stem)
         stamp_provenance(st, nseg, nm, ["NUCLEOLIN", "DAPI"], n_id)
