@@ -1,3 +1,4 @@
+import os
 import sys
 import argparse
 from pathlib import Path
@@ -25,7 +26,10 @@ DBSCAN_EPS       = 30
 DBSCAN_MIN       = 3
 
 # Where a section's inputs live: the Dragonfly stage writes them to data/<stem>/.
-INPUT_DIR = PROJECT_ROOT / "data"
+# Where Dragonfly wrote each section's CSVs and masks. MYO_DATA_DIR redirects it,
+# so a comparison run reads the Dragonfly output that belongs to it rather than the
+# previous run's. See MYO_OUTPUT_DIR in writing.py.
+INPUT_DIR = PROJECT_ROOT / os.environ.get("MYO_DATA_DIR", "data")
 
 # Where the original ND2s live. Must match df_pipeline.RAW_DIR. Recorded in the
 # master's last column (file_path) so every row points back at its image.

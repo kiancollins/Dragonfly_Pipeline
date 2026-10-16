@@ -59,7 +59,7 @@ DF_MACROS_DIR = (Path(os.environ["LOCALAPPDATA"])
 
 # Dragonfly writes each section's CSVs, mask and segmentations here, one
 # subfolder per stem.
-DATA_DIR = PROJECT_ROOT / "data"
+DATA_DIR = PROJECT_ROOT / os.environ.get("MYO_DATA_DIR", "data")
 
 # Job defaults. Named here so every knob the Dragonfly stage turns is
 # visible in one place, matching python_analysis.py's Parameters block.
@@ -842,6 +842,13 @@ def main(argv: list[str] = None) -> int:
     parser.add_argument("--only", action="append", default=[], metavar="STEM",
                         help="run just this section, e.g. --only 18_BL_R_Fiber1-1_01. Repeatable. "
                              "Required with --from-stage analysis")
+    parser.add_argument("--output-tag", metavar="NAME",
+                        help="write EVERYTHING this run produces into a parallel set "
+                             "of folders instead of the usual ones: Dragonfly's CSVs "
+                             "and masks go to data-NAME/ and the analysis, master, "
+                             "history and failures go to 'Dragonfly Analysis/NAME'. "
+                             "For comparing a change in method against existing "
+                             "results without overwriting them.")
     parser.add_argument("--close-dragonfly", action="store_true",
                         help="release each section's images and segmentations and "
                              "close Dragonfly when done. By default Dragonfly stays "
@@ -851,6 +858,21 @@ def main(argv: list[str] = None) -> int:
 
     if args.from_stage == "analysis" and not args.only:
         parser.error("--from-stage analysis needs at least one --only STEM")
+
+    # BEFORE python_analysis or writing are imported, because both read these at
+    # import time into module constants that everything else closes over. Rebinding
+    # this module's DATA_DIR too, since write_jobs has already captured the default.
+    if args.output_tag:
+        tag = args.output_tag
+        os.environ["MYO_OUTPUT_DIR"] = tag
+        os.environ["MYO_DATA_DIR"] = "data-%s" % tag
+        globals()["DATA_DIR"] = PROJECT_ROOT / ("data-%s" % tag)
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        (PROJECT_ROOT / "Dragonfly Analysis" / tag).mkdir(parents=True, exist_ok=True)
+        print("[main] --output-tag %s" % tag)
+        print("       Dragonfly CSVs and masks -> %s" % DATA_DIR)
+        print("       analysis and master      -> %s"
+              % (PROJECT_ROOT / "Dragonfly Analysis" / tag))
 
     stems = discover(args.from_stage, args.only)
     if not stems:

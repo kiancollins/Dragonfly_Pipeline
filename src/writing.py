@@ -12,7 +12,15 @@ from loading import META_COLS, ID_COL, fiber_id
 from summarize import combine_sections
 
 PROJECT_ROOT = Path(__file__).parent.parent
-OUTPUT_DIR = PROJECT_ROOT / "Dragonfly Analysis" / "output_data"
+# MYO_OUTPUT_DIR redirects every output this module writes -- per_section,
+# per_fiber, the master, the run history and the failures record -- into a parallel
+# folder. It exists so a run with changed methods can be compared side by side
+# against the existing results instead of overwriting them. Read from the
+# environment rather than passed as an argument because these are module constants
+# that a dozen functions close over; df_pipeline sets it before importing anything
+# that reads them.
+OUTPUT_DIR = PROJECT_ROOT / "Dragonfly Analysis" / os.environ.get("MYO_OUTPUT_DIR",
+                                                                 "output_data")
 MASTER_XLSX = OUTPUT_DIR / "master_spreadsheet.xlsx"
 HISTORY_CSV = OUTPUT_DIR / "run_history.csv"
 # Every section that did NOT finish a stage. run_history only ever gets a row for
