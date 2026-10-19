@@ -174,3 +174,29 @@ def check_all(before_dir, after_dir):
     print("bad?   = parent groups whose volumes do not add up, so the matching")
     print("         is a guess and those rows should not be trusted")
     return flags, summary
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    ROOT = Path(__file__).parent.parent / "Dragonfly Analysis"
+
+    ap = argparse.ArgumentParser(
+        description="Screen a split run against the run it should be compared to.")
+    ap.add_argument("--after", default="fast-split-output-data",
+                    help="the output folder of the run being checked "
+                         "(default: fast-split-output-data)")
+    ap.add_argument("--before", default="output_data",
+                    help="the output folder to compare against, normally the "
+                         "connected-components results (default: output_data)")
+    ap.add_argument("--flags", metavar="CSV",
+                    help="also write every flagged object to this file, so the "
+                         "list can be worked through one by one in Dragonfly")
+    args = ap.parse_args()
+
+    flags, summary = check_all(str(ROOT / args.before / "per_section"),
+                               str(ROOT / args.after / "per_section"))
+    if args.flags and len(flags):
+        flags.to_csv(args.flags, index=False)
+        print("\n%d flagged object(s) -> %s" % (len(flags), args.flags))
