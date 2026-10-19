@@ -347,7 +347,7 @@ def classify_nuclei(nuclei: pd.DataFrame) -> pd.DataFrame:
     nuclei = nuclei.copy()
     nuclei["feret_ratio"] = nuclei["feret_min_um"] / nuclei["feret_max_um"]
     nuclei["shape_class"] = pd.cut(
-        nuclei["feret_ratio"], [0, 0.55, 0.8, 1.0],
+        nuclei["feret_ratio"], [0, 0.4, 0.65, 1.0],
         labels=["Elongated", "Intermediate", "Spherical"], include_lowest=True)
 
     nuclei["orientation_class"] = pd.cut(

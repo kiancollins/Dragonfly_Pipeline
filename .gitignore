@@ -43,3 +43,6 @@ Sessions/
 # Probe output. Regenerated on every run; the findings live in the commit message
 # and the module docstring.
 macros/probe_label_write.log
+
+# Loose image data. Same class as input_data: large, and not a result.
+testing/
