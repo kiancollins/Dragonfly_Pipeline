@@ -127,9 +127,9 @@ def contour_mesh(roi, title, isovalue=50.0, sampling=4, opacity=0.1):
         return None
 
 
-FAST_SPLIT_ERODE_LAYERS = 20     # Dragonfly's default. Measured to saturate past
-                                 # ~25, so this sits just below that point
-FAST_SPLIT_RESERVE_LAYERS = 4    # the parameter that actually controls seed size
+# Tuned by eye against real nuclei on 2026-10-19, not taken from the defaults.
+FAST_SPLIT_ERODE_LAYERS = 7      # see fast_split: BELOW ~10 this is the live control
+FAST_SPLIT_RESERVE_LAYERS = 4    # 5 and 6 both lost splits that were obviously right
 
 
 def fast_split(roi, erode_layers=FAST_SPLIT_ERODE_LAYERS,
@@ -144,13 +144,20 @@ def fast_split(roi, erode_layers=FAST_SPLIT_ERODE_LAYERS,
         THIN the neck is instead: a narrow waist disappears after a few layers while
         a long nucleus survives, because erosion peels uniformly from the surface.
 
-        erode_layers      how far erosion is allowed to go. It SATURATES -- once
-                          every object is down to its reserved core there is nothing
-                          left to remove, so 30 and 1000 behave identically.
-                          Measured: 25 and above give the same result.
-        reserve_layers    the real control. Lower erodes further before stopping, so
-                          necks break more easily (more splits). Higher leaves fatter
-                          seeds and splits less.
+        Both parameters control the same thing from opposite ends -- how fat the
+        seeds end up -- and fatter seeds mean fewer splits.
+
+        erode_layers      SATURATES at the top: past ~25 every object is already
+                          down to its reserved core, so 25, 30 and 1000 behave
+                          identically, and 10 through 20 are nearly the same too.
+                          BELOW about 10 it becomes the live control, because
+                          erosion stops before the reserve floor is reached and the
+                          seeds stay large. 7 is where the eye test landed: it keeps
+                          the splits that are obviously right while leaving a
+                          genuinely ambiguous end-to-end pair whole.
+        reserve_layers    the floor erosion stops at. 4 is right here. 5 and 6 were
+                          both tested and lost splits that were clearly correct, so
+                          this is the less forgiving of the two knobs.
         non_homogeneous   Dragonfly's 'Non-homogeneous shapes'. Opens the SEEDS
                           (erode twice, dilate twice) with a 3x3x1 cross to drop
                           ill-defined ones. In-plane only, so it never eats through

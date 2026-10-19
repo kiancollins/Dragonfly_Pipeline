@@ -72,10 +72,13 @@ SPLIT_METHOD      = "fastsplit"
 # deep at this z spacing -- so eroding 20 layers destroys it. Measured: counts fell
 # 46->38 and 43->31, nucleolar volume fell 14% and 62%.
 NUCLEOLI_SPLIT_METHOD = "cc"
-FAST_SPLIT_ERODE_LAYERS   = 20    # Dragonfly's own default. NOTE: measured to
-                                  # saturate past ~25, so 20 sits just BELOW that
-                                  # and may not reach every neck. Reserve is still
-                                  # the real control; raise this if necks survive.
+# Tuned by eye on real nuclei, 2026-10-19. Erode saturates above ~25 and 10-20 are
+# all much the same, but BELOW ~10 it becomes the live control: erosion stops before
+# the reserve floor, seeds stay fat, and only deep necks separate. 7 keeps the
+# obviously-correct splits, cleans up a 3-nucleus cluster, and leaves an ambiguous
+# end-to-end pair whole, which is the preferred failure. Reserve 5 and 6 were both
+# tried and lost good splits.
+FAST_SPLIT_ERODE_LAYERS   = 7
 FAST_SPLIT_RESERVE_LAYERS = 4     # lower splits more aggressively
 FAST_SPLIT_NON_HOMOGENEOUS = True # seed cleanup, for objects of varied shape and size
 NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
