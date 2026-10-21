@@ -165,11 +165,56 @@ def analyze_fiber(stem: str, plots: bool = False) -> dict:
             "centerline": centerline, "summary": summary}
 
 
+def channel_quality(stem: str) -> dict:
+    """ The image statistics the Dragonfly stage measured, as summary columns.
+
+        Why they belong in the row rather than only in a run folder: a weak stain
+        does not fail anything. It yields a segmentation that finds the few
+        brightest real objects and fills in noise around them, which looks
+        plausible and is wrong. 1_D3_L_Fiber7-2 went that way across all three of
+        its sections and was only noticed because one of them happened to find
+        zero nucleoli and crash the join. Carrying the numbers into the master
+        means a section analysed weeks ago can still be checked.
+
+        Background is recorded but is not the signal -- it was 111 to 112 on every
+        section measured, dim and healthy alike. What separates them is the peak
+        above it, so peak_over_background is the column to look at.
+
+        Missing file means a section segmented before this existed: the columns
+        come back empty rather than wrong, which is the correct degrade.   """
+    path = INPUT_DIR / stem / f"{stem}_channels.csv"
+    out = {}
+    if not path.exists():
+        return out
+    try:
+        table = pd.read_csv(path)
+    except Exception as exc:
+        print(f"[channel_quality] could not read {path.name}: {exc}")
+        return out
+
+    for _, row in table.iterrows():
+        channel = str(row.get("channel", "")).lower()
+        if not channel:
+            continue
+        for field in ("background", "p99", "peak", "peak_over_background"):
+            if field in row:
+                out[f"{channel}_{field}"] = row[field]
+    # One flag across both channels, so a dim section is visible without reading
+    # four numbers and knowing which matters.
+    if "dim" in table.columns:
+        out["dim_channel"] = bool(table["dim"].any())
+    return out
+
+
 def provenance(result: dict) -> dict:
     """ Recorded alongside the row. has_mask stays because it changes what the row
         MEANS -- without a mask there is no tortuosity and no local radius, so
         those NaNs are a method difference, not a measurement. """
-    return {"has_mask": result["centerline"] is not None}
+    out = {"has_mask": result["centerline"] is not None}
+    stem = str(result["fiber"][ID_COL].iloc[0]) if ID_COL in result["fiber"] else None
+    if stem:
+        out.update(channel_quality(stem))
+    return out
 
 
 def run_fiber(stem: str, plots: bool = False, write: bool = True) -> dict:

@@ -59,3 +59,12 @@ largest_cluster_n,"Number of nuclei in the largest DBSCAN cluster in any section
 
 file_path,"The original ND2s this fiber's sections came from, separated by ;"
 run_utc,"When the most recent section of this fiber was analyzed (UTC)"
+dim_channel,"TRUE when either channel on this section was too dim, so its segmentation may be wrong even though the run reported ok"
+nucleolin_peak_over_background,"Peak nucleolin intensity divided by background. Below 10 the stain is weak and the nucleoli segmentation picks up noise. Healthy sections measured 11.3 to 19.8"
+nucleolin_background,"Median nucleolin intensity. Near-identical across sections (111-112), so it is the reference for the peak, not a quality measure itself"
+nucleolin_p99,"99th percentile nucleolin intensity"
+nucleolin_peak,"Brightest nucleolin voxel in the sampled slices"
+dapi_peak_over_background,"Peak DAPI intensity divided by background, same meaning as the nucleolin column"
+dapi_background,"Median DAPI intensity"
+dapi_p99,"99th percentile DAPI intensity"
+dapi_peak,"Brightest DAPI voxel in the sampled slices"

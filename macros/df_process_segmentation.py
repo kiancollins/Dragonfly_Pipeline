@@ -163,10 +163,94 @@ def load_job(path=None):
     return job
 
 
+# Peak over background, below which a channel is called dim. PROVISIONAL.
+#
+# Measured on six nucleolin channels with the exact sampling below:
+#
+#   1_D3_L_Fiber7-2_01   6.82        1_D3_L_Fiber2-1_01   11.30
+#   1_D3_L_Fiber7-2_02   8.92        1_D3_L_Fiber1-1_01   13.70
+#   1_D3_L_Fiber7-2_03   7.24        1_D3_L_Fiber9-1_01   19.76
+#
+# The three on the left are the fiber that produced almost no nucleoli across all
+# three of its sections. 10 sits in the gap with margin on both sides, which is
+# why it is not 9.
+#
+# Six sections is not a validated threshold, and peak is a single-voxel statistic
+# and therefore noisy. This is set to warn on what is clearly wrong rather than to
+# catch everything. The recorded columns are what make a better rule possible once
+# a full subject has been measured, so revisit after the first 57 sections.
+DIM_CHANNEL_PEAK_RATIO = 10.0
+
+# Evenly spaced z slices to sample for the intensity statistics. The full volume
+# is ~688 million voxels and percentiles over it are slow; 9 slices is ~37
+# million, fast and representative of a stain that varies smoothly through depth.
+INTENSITY_SLICES = 9
+
+
+def channel_stats(ch):
+    """ Background, p99, p99.9 and peak for one channel, from sampled slices.
+
+        Why these four. On the six sections measured, BACKGROUND SAYS NOTHING --
+        it was 111 to 114 on every one, good and bad alike. What separated the
+        failed fiber was the signal above it: its peak ran 344 to 990 where
+        healthy sections ran 1102 to 1534. So the useful quantity is the ratio of
+        peak to background, and the four raw numbers are recorded so a better
+        rule can be derived later without re-running anything.
+
+        Returns a dict, or None if the array cannot be read -- this is diagnostic,
+        and must never be the reason a section fails.   """
+    import numpy
+
+    try:
+        arr = ch.getNDArray()
+        n_z = arr.shape[0]
+        idx = sorted(set(int(round(i)) for i in
+                         numpy.linspace(0, n_z - 1, min(INTENSITY_SLICES, n_z))))
+        sample = numpy.concatenate([numpy.asarray(arr[i]).ravel() for i in idx])
+        background = float(numpy.median(sample))
+        p99, p999 = [float(v) for v in numpy.percentile(sample, [99, 99.9])]
+        peak = float(sample.max())
+        return {"background": background, "p99": p99, "p999": p999, "peak": peak,
+                "peak_over_background": peak / background if background else float("nan"),
+                "slices_sampled": len(idx)}
+    except Exception as exc:
+        print("[df_process_segmentation] could not measure channel intensity: %s" % exc)
+        return None
+
+
+def write_channel_stats(st, stats_by_channel):
+    """ One row per channel in data/<stem>/<stem>_channels.csv.
+
+        The analysis stage reads data/<stem>/*.csv and never sees df_status.json,
+        so the numbers need a file to travel in. Measured here rather than from
+        the TIFs because the split images are deleted between subjects, and
+        because this guarantees the numbers describe exactly the data that was
+        segmented.   """
+    import csv
+
+    path = os.path.join(st.out_dir, "%s_channels.csv" % st.stem)
+    fields = ["stem", "channel", "background", "p99", "p999", "peak",
+              "peak_over_background", "slices_sampled", "dim"]
+    try:
+        with open(path, "w") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
+            writer.writeheader()
+            for key, s in sorted(stats_by_channel.items()):
+                row = {"stem": st.stem, "channel": key}
+                row.update(s)
+                row["dim"] = s["peak_over_background"] < DIM_CHANNEL_PEAK_RATIO
+                writer.writerow(row)
+        st.artifacts["channels_csv"] = path
+        st.log("wrote %s" % os.path.basename(path))
+    except Exception as exc:
+        st.log("could not write the channel statistics (not fatal): %s" % exc)
+
+
 def phase_import(st):
     st.beat("import")
     from ORSModel import Channel
 
+    stats_by_channel = {}
     for key, path in (("dapi", st.job["dapi_path"]), ("nucleolin", st.job.get("nucleolin_path"))):
         if not path:
             continue
@@ -187,6 +271,27 @@ def phase_import(st):
         st.check("%s spacing not default" % key,
                  not (ch.getXSpacing() == 1.0 and ch.getZSpacing() == 1.0),
                  (ch.getXSpacing(), ch.getZSpacing()), "not 1.0/1.0")
+
+        # A weak stain does not fail anything. It produces a segmentation that
+        # finds the few brightest real objects and then picks up noise everywhere
+        # else, which looks plausible and is wrong. 1_D3_L_Fiber7-2 went that way
+        # across all three sections and was only noticed because one of them
+        # happened to find zero nucleoli and crash the join. NOT fatal: the
+        # section still has usable nuclei, and the call on whether to keep it is
+        # the user's.
+        stats = channel_stats(ch)
+        if stats is not None:
+            stats_by_channel[key] = stats
+            st.log("%s intensity: background %.0f  p99 %.0f  p99.9 %.0f  peak %.0f"
+                   % (key, stats["background"], stats["p99"], stats["p999"], stats["peak"]))
+            st.check("%s signal strength" % key,
+                     stats["peak_over_background"] >= DIM_CHANNEL_PEAK_RATIO,
+                     round(stats["peak_over_background"], 2),
+                     ">= %.1f peak/background" % DIM_CHANNEL_PEAK_RATIO,
+                     fatal=False)
+
+    if stats_by_channel:
+        write_channel_stats(st, stats_by_channel)
 
     if "nucleolin" in st.channels:
         d, p = st.channels["dapi"], st.channels["nucleolin"]

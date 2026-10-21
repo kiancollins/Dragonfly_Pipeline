@@ -745,12 +745,46 @@ def discover(from_stage: str, only: list[str]) -> list[str]:
     return stems
 
 
-def format_report(report: dict, stages: tuple, master_ok, seconds: float, note: str = "") -> str:
+def collect_warnings(run_id: str) -> list:
+    """ Every non-fatal check that FAILED, across the sections of one run.
+
+        A fatal check stops its section and lands in the table as a failure. A
+        non-fatal one is just recorded in df_status.json and nobody opens that, so
+        the thing it exists to tell you is invisible. The dim-channel warning is
+        the case this was built for: a weak stain does not fail anything, it
+        quietly produces a wrong segmentation, and a two-hour run finishing with
+        27 'ok' rows is exactly when you would never go looking.
+
+        Returns [(stem, check, value, expected)], empty when a run folder has
+        already been tidied away or nothing warned.   """
+    out = []
+    run_root = RUN_ROOT / run_id
+    if not run_root.is_dir():
+        return out
+    for status in sorted(run_root.glob("*/df_status.json")):
+        try:
+            with open(status, encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except Exception:
+            continue
+        stem = payload.get("stem", status.parent.name)
+        for check in payload.get("checks", []):
+            if not check.get("passed", True) and not check.get("fatal", True):
+                out.append((stem, check.get("check", "?"),
+                            check.get("value"), check.get("expected")))
+    return out
+
+
+def format_report(report: dict, stages: tuple, master_ok, seconds: float, note: str = "",
+                  warnings: list = None) -> str:
     """ The end-of-run table as text: one row per section, one column per stage that
         ran, then the full text of anything that went wrong (the table truncates it).
 
         master_ok   True / False once the analysis stage has run, None if it never did
-        note        why the run stopped early or crashed, if it did   """
+        note        why the run stopped early or crashed, if it did
+        warnings    non-fatal checks that failed, from collect_warnings. These do not
+                    make a section fail, so without printing them here they reach
+                    nobody.   """
 
     width = 22 + 18 * len(stages)
     lines = ["", "=" * width,
@@ -774,6 +808,20 @@ def format_report(report: dict, stages: tuple, master_ok, seconds: float, note: 
             value = row.get(stage, "not run")
             if value not in ("ok", "skipped_existing", "not run"):
                 lines.append("  %s  %s: %s" % (stem, stage, value))
+
+    # Loud on purpose. These sections finished and say "ok" in the table above,
+    # which is exactly why the warning has to be impossible to scroll past.
+    if warnings:
+        lines.append("")
+        lines.append("!" * width)
+        lines.append("WARNINGS -- %d section(s) finished but something looks wrong"
+                     % len({w[0] for w in warnings}))
+        lines.append("!" * width)
+        for stem, check, value, expected in warnings:
+            lines.append("  %-22s %-24s got %s, wanted %s"
+                         % (stem, check, value, expected))
+        lines.append("These did NOT fail. Their results are in the master and may be "
+                     "wrong.")
     return "\n".join(lines)
 
 
@@ -950,7 +998,8 @@ def main(argv: list[str] = None) -> int:
     finally:
         # Printed AND saved on every way out: a normal finish, an early stop, a
         # crash or Ctrl-C.
-        text = format_report(report, stages, master_ok, time.time() - started, note)
+        text = format_report(report, stages, master_ok, time.time() - started, note,
+                             warnings=collect_warnings(run_id))
         print(text)
         save_report(run_id, text)
 
