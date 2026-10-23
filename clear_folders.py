@@ -152,7 +152,24 @@ def main(argv=None) -> int:
 
     targets = []
     if do_raw:
-        targets.append((RAW_DIR, "RAW ND2 FILES"))
+        # RAW_DIR follows MYO_RAW_DIR, which --raw-dir points at a biopsy folder on
+        # an external drive. Those ND2 files are the SOURCE DATA, not a staging
+        # copy, and this script must never be the thing that deletes them.
+        try:
+            RAW_DIR.resolve().relative_to(PROJECT_ROOT.resolve())
+            inside_project = True
+        except ValueError:
+            inside_project = False
+
+        if inside_project:
+            targets.append((RAW_DIR, "RAW ND2 FILES"))
+        else:
+            print(f"\nREFUSING to clear {RAW_DIR}")
+            print("That is outside the project, so it is source data rather than a "
+                  "staging copy.")
+            print("Delete it by hand if you really mean to.")
+            if not do_input:
+                return 3
     if do_input:
         targets.append((DAPI_DIR, "SPLIT IMAGES, DAPI"))
         targets.append((NUCLEOLIN_DIR, "SPLIT IMAGES, NUCLEOLIN"))

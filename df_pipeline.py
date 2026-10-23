@@ -32,7 +32,18 @@ from pathlib import Path
 # contains "|" characters, which cmd.exe would read as pipe operators.
 PROJECT_ROOT = Path(__file__).parent
 
-RAW_DIR   = PROJECT_ROOT / "Dragonfly Analysis" / "raw_data"
+# Where the ND2 files are. MYO_RAW_DIR, or --raw-dir, points this anywhere --
+# normally one biopsy folder on an external drive.
+#
+# The point is disk. A biopsy is ~78 GB of ND2 plus ~68 GB of split TIFs, so
+# copying the ND2s locally first means holding 146 GB for one biopsy, and there
+# are 15 of them. Reading straight from the drive halves that and skips the copy.
+# The split TIFs still have to be local, because Dragonfly reads them repeatedly.
+#
+# Point this at ONE biopsy folder, not the drive root. discover() says so if it
+# finds no ND2s directly but sees them in subfolders.
+RAW_DIR   = Path(os.environ.get("MYO_RAW_DIR",
+                                str(PROJECT_ROOT / "Dragonfly Analysis" / "raw_data")))
 DAPI_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "DAPI-nuclei"
 NUCLEOLIN_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "NUCLEOLIN-nucleoli"
 RUN_ROOT  = PROJECT_ROOT / "Dragonfly Analysis" / "_run"
@@ -757,7 +768,22 @@ def discover(from_stage: str, only: list[str]) -> list[str]:
         --only narrows any of them.   """
 
     if from_stage == "fiji":
+        if not RAW_DIR.is_dir():
+            print("[discover] raw folder does not exist: %s" % RAW_DIR)
+            return []
         stems = [f.stem for f in sorted(RAW_DIR.glob("*.nd2"))]
+        if not stems:
+            # The easy mistake with --raw-dir is pointing at the drive root rather
+            # than one biopsy folder. Say which folders are there instead of just
+            # reporting nothing to do.
+            nested = sorted({p.parent for p in RAW_DIR.glob("*/*.nd2")})
+            if nested:
+                print("[discover] no ND2 files directly in %s, but %d subfolder(s) "
+                      "have them. Point --raw-dir at ONE of these:" % (RAW_DIR, len(nested)))
+                for folder in nested[:15]:
+                    print("    %s   (%d nd2)" % (folder, len(list(folder.glob("*.nd2")))))
+                if len(nested) > 15:
+                    print("    ... and %d more" % (len(nested) - 15))
     elif from_stage == "dragonfly":
         suffix = DAPI_TOKEN + ".tif"
         stems = [f.name[:-len(suffix)] for f in sorted(DAPI_DIR.glob("*" + suffix))]
@@ -930,6 +956,11 @@ def main(argv: list[str] = None) -> int:
                              "history and failures go to 'Dragonfly Analysis/NAME'. "
                              "For comparing a change in method against existing "
                              "results without overwriting them.")
+    parser.add_argument("--raw-dir", metavar="PATH",
+                        help="where the ND2 files are. Point it at ONE biopsy folder, "
+                             "normally on an external drive, so they never have to be "
+                             "copied locally. The split images still go to input_data. "
+                             "(default: Dragonfly Analysis/raw_data)")
     parser.add_argument("--session-batch", type=int, default=SESSION_BATCH_SIZE,
                         metavar="N",
                         help="save a .ORSSession every N sections and release them "
@@ -945,6 +976,16 @@ def main(argv: list[str] = None) -> int:
 
     if args.from_stage == "analysis" and not args.only:
         parser.error("--from-stage analysis needs at least one --only STEM")
+
+    # Before anything reads it. Rebound in globals() because discover() and
+    # run_fiji() both resolve RAW_DIR at call time.
+    if args.raw_dir:
+        raw = Path(args.raw_dir).expanduser()
+        if not raw.is_dir():
+            parser.error("--raw-dir does not exist: %s" % raw)
+        os.environ["MYO_RAW_DIR"] = str(raw)
+        globals()["RAW_DIR"] = raw
+        print("[main] reading ND2 files from %s" % raw)
 
     # BEFORE python_analysis or writing are imported, because both read these at
     # import time into module constants that everything else closes over. Rebinding
