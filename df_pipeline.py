@@ -36,6 +36,18 @@ RAW_DIR   = PROJECT_ROOT / "Dragonfly Analysis" / "raw_data"
 DAPI_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "DAPI-nuclei"
 NUCLEOLIN_DIR  = PROJECT_ROOT / "Dragonfly Analysis" / "input_data" / "NUCLEOLIN-nucleoli"
 RUN_ROOT  = PROJECT_ROOT / "Dragonfly Analysis" / "_run"
+
+# One .ORSSession per SESSION_BATCH_SIZE sections, written here. A whole biopsy in
+# one file reached 30.6 GB, which is too heavy to open, and a session nobody can
+# open is not worth saving. At 5 sections a file is about 5-6 GB.
+#
+# This also removes the reason --close-dragonfly existed. Releasing every 5
+# sections holds roughly 5-6 GB at a time instead of 1.1 GB per section for the
+# whole run, so a 100-section batch no longer needs Dragonfly closed to fit.
+#
+# 0 turns it off: objects accumulate for the whole run, as they used to.
+SESSIONS_DIR = PROJECT_ROOT / "Dragonfly Analysis" / "Sessions"
+SESSION_BATCH_SIZE = 5
 MACROS    = PROJECT_ROOT / "macros"
 STATUS_FILE = PROJECT_ROOT / "macros" / "fiji_status.json"
 
@@ -312,7 +324,8 @@ def new_run_id() -> str:
     return run_id
 
 
-def write_jobs(stems: list[str], run_id: str, keep_session: bool = True) -> Path:
+def write_jobs(stems: list[str], run_id: str, keep_session: bool = True,
+               session_batch: int = SESSION_BATCH_SIZE) -> Path:
     """ Write one job.json per fiber plus the queue.json listing them, and
         return the queue path.
 
@@ -369,10 +382,22 @@ def write_jobs(stems: list[str], run_id: str, keep_session: bool = True) -> Path
         job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
         job_paths.append(job_path)
 
+    # cleanup_session releases each fiber's objects as it finishes, which would
+    # leave nothing for the group boundary to save. Session batching replaces it,
+    # so the two can never both be on.
+    if session_batch and not keep_session:
+        print("[write_jobs] --close-dragonfly releases each fiber as it goes, so "
+              "session batching is off for this run")
+        session_batch = 0
+    if session_batch:
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+
     queue_path = run_root / "queue.json"
     queue_path.write_text(json.dumps({
         "run_id": run_id,
         "created_utc": datetime.utcnow().isoformat(timespec="seconds"),
+        "session_batch_size": session_batch,
+        "sessions_dir": str(SESSIONS_DIR) if session_batch else None,
         "jobs": [str(p) for p in job_paths],
     }, indent=2), encoding="utf-8")
 
@@ -905,6 +930,12 @@ def main(argv: list[str] = None) -> int:
                              "history and failures go to 'Dragonfly Analysis/NAME'. "
                              "For comparing a change in method against existing "
                              "results without overwriting them.")
+    parser.add_argument("--session-batch", type=int, default=SESSION_BATCH_SIZE,
+                        metavar="N",
+                        help="save a .ORSSession every N sections and release them "
+                             "from memory, so each file is openable and a long run "
+                             "does not grow. 0 keeps everything loaded for the whole "
+                             "run (default: %d)" % SESSION_BATCH_SIZE)
     parser.add_argument("--close-dragonfly", action="store_true",
                         help="release each section's images and segmentations and "
                              "close Dragonfly when done. By default Dragonfly stays "
@@ -973,7 +1004,8 @@ def main(argv: list[str] = None) -> int:
                 print("[main] WARNING: %d sections will stay loaded in Dragonfly (~5 GB each, "
                       "127 GB on this machine). Pass --close-dragonfly for a batch this big."
                       % len(stems))
-            queue = write_jobs(stems, run_id, keep_session=keep)
+            queue = write_jobs(stems, run_id, keep_session=keep,
+                               session_batch=args.session_batch)
             results = run_dragonfly(queue, stems, keep_open=keep)
             tidy_run_folder(queue.parent, results)
             for stem in stems:

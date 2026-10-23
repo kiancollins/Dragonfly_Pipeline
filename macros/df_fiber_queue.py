@@ -58,6 +58,97 @@ def _log(run_root, msg):
         pass
 
 
+def session_name(stems):
+    """ A filename describing which sections are inside.
+
+        Every section in a group shares its subject, timepoint and leg, so that
+        prefix appears once and the fiber range follows:
+
+            1_D3_L_Fiber1-1_01-to-Fiber3-1_02.ORSSession
+
+        Falls back to the plain first and last stem if they do not share a prefix,
+        which happens only if a queue mixes subjects.   """
+    first, last = stems[0], stems[-1]
+    if first == last:
+        return first
+    marker = "_Fiber"
+    head = first.split(marker)[0]
+    if marker in first and marker in last and last.startswith(head + marker):
+        return "%s_Fiber%s-to-Fiber%s" % (head, first.split(marker, 1)[1],
+                                          last.split(marker, 1)[1])
+    return "%s-to-%s" % (first, last)
+
+
+def save_and_clear_session(run_root, sessions_dir, stems):
+    """ Write the loaded objects to one .ORSSession, then drop them from memory.
+
+        WHY NOT A REAL NEW SESSION. Dragonfly's own New Session calls
+        WorkingContext.deleteAllContexts() and then re-runs OrsBootstrap, which
+        tears down and rebuilds every plugin context -- including the one this
+        macro is running inside. Model.deleteAllObjects has the same problem: both
+        of its call sites immediately rebuild the main window. Saving and then
+        deleting the data objects is what Dragonfly's own shipped batch example
+        does, and it gives the same result: each file holds only its own fibers.
+
+        STAGED WRITE. saveSessionToFile writes straight to the path it is given,
+        with no temporary file, so a failure part way through leaves a truncated
+        .ORSSession where a good one used to be. It is written beside the target
+        and renamed only once the save reports success.
+
+        NEVER RAISES. This module's contract is that main() does not raise, and a
+        session file is a convenience -- every measurement is already on disk by
+        the time this runs. A failure here is logged and the batch continues.   """
+    try:
+        from OrsPythonPlugins.OrsSessionManager.OrsSessionManager import OrsSessionManager
+    except Exception as exc:
+        _log(run_root, "session save unavailable (%s) -- continuing without it" % exc)
+        return
+
+    name = session_name(stems)
+    final = os.path.join(sessions_dir, name + ".ORSSession")
+    staging = os.path.join(sessions_dir, name + ".saving.ORSSession")
+
+    try:
+        if not os.path.isdir(sessions_dir):
+            os.makedirs(sessions_dir)
+        for leftover in (staging,):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+        started = time.time()
+        result = OrsSessionManager.saveSessionToFile(staging, None)
+        if result != 0 or not os.path.exists(staging):
+            _log(run_root, "session save FAILED for %s (code %s)" % (name, result))
+            if os.path.exists(staging):
+                os.remove(staging)
+        else:
+            if os.path.exists(final):
+                os.remove(final)
+            os.rename(staging, final)
+            size_gb = os.path.getsize(final) / 1e9
+            _log(run_root, "session saved: %s  (%d section(s), %.1f GB, %.0fs)"
+                 % (os.path.basename(final), len(stems), size_gb, time.time() - started))
+    except BaseException as exc:
+        _log(run_root, "session save errored for %s: %s" % (name, exc))
+        _log(run_root, traceback.format_exc())
+
+    # Clear regardless of whether the save worked. The point of the group boundary
+    # is to stop memory growing across a long run, and a failed save is not a
+    # reason to carry 30 GB into the next group.
+    try:
+        objects = list(OrsSessionManager.getSessionDataObjects())
+        released = 0
+        for obj in reversed(objects):
+            try:
+                obj.deleteObject()
+                released += 1
+            except Exception:
+                pass
+        _log(run_root, "released %d session object(s)" % released)
+    except BaseException as exc:
+        _log(run_root, "could not release session objects: %s" % exc)
+
+
 def main(queue_path=None):
     """ Run every job in the queue. Returns 0 if the batch completed (even with
         failed fibers), 1 if the queue itself could not be read.
@@ -92,6 +183,15 @@ def main(queue_path=None):
 
         progress_path = os.path.join(run_root, "batch_progress.json")
         finished = []
+
+        # Session batching. Every N fibers the loaded objects are written to one
+        # .ORSSession file and then dropped from memory, so each saved file holds
+        # only its own fibers and the next group starts clean.
+        #
+        # Zero or missing turns it off and everything accumulates as before.
+        batch_size = queue.get("session_batch_size") or 0
+        sessions_dir = queue.get("sessions_dir")
+        batch_stems = []
 
         for index, job_path in enumerate(jobs):
             # Read the stem for reporting. If the job file itself is unreadable
@@ -130,6 +230,16 @@ def main(queue_path=None):
                              "seconds": round(time.time() - fiber_started, 1),
                              "error": error})
             _log(run_root, "%s %s in %.1fs" % (stem, state, time.time() - fiber_started))
+
+            # Save and clear at every Nth fiber, and again after the last one so a
+            # trailing partial group is not lost. A failed fiber still counts
+            # toward the group: it may have loaded images before it died, and
+            # those need releasing too.
+            if batch_size and sessions_dir:
+                batch_stems.append(stem)
+                if len(batch_stems) >= batch_size or index == len(jobs) - 1:
+                    save_and_clear_session(run_root, sessions_dir, batch_stems)
+                    batch_stems = []
 
         ok = len([f for f in finished if f["state"] == "ok"])
         _write_json(os.path.join(run_root, "batch_done.json"), {
