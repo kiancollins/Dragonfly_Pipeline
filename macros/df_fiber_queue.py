@@ -58,6 +58,20 @@ def _log(run_root, msg):
         pass
 
 
+def biopsy_folder(stems):
+    """ The per-biopsy subfolder these sessions belong in.
+
+        1_BL_R_Fiber5-1_01  ->  Subject_1_BL_R-Analysis
+
+        Everything in one run normally shares subject, timepoint and leg, so this
+        keeps each biopsy's session files together instead of letting every
+        subject pile into one folder. Taken from the FIRST stem: if a queue ever
+        mixed biopsies the group would still land somewhere sensible rather than
+        failing.   """
+    head = stems[0].split("_Fiber")[0]
+    return "Subject_%s-Analysis" % head
+
+
 def session_name(stems):
     """ A filename describing which sections are inside.
 
@@ -105,12 +119,13 @@ def save_and_clear_session(run_root, sessions_dir, stems):
         return
 
     name = session_name(stems)
-    final = os.path.join(sessions_dir, name + ".ORSSession")
-    staging = os.path.join(sessions_dir, name + ".saving.ORSSession")
+    folder = os.path.join(sessions_dir, biopsy_folder(stems))
+    final = os.path.join(folder, name + ".ORSSession")
+    staging = os.path.join(folder, name + ".saving.ORSSession")
 
     try:
-        if not os.path.isdir(sessions_dir):
-            os.makedirs(sessions_dir)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
         for leftover in (staging,):
             if os.path.exists(leftover):
                 os.remove(leftover)
@@ -126,8 +141,9 @@ def save_and_clear_session(run_root, sessions_dir, stems):
                 os.remove(final)
             os.rename(staging, final)
             size_gb = os.path.getsize(final) / 1e9
-            _log(run_root, "session saved: %s  (%d section(s), %.1f GB, %.0fs)"
-                 % (os.path.basename(final), len(stems), size_gb, time.time() - started))
+            _log(run_root, "session saved: %s/%s  (%d section(s), %.1f GB, %.0fs)"
+                 % (biopsy_folder(stems), os.path.basename(final), len(stems),
+                    size_gb, time.time() - started))
     except BaseException as exc:
         _log(run_root, "session save errored for %s: %s" % (name, exc))
         _log(run_root, traceback.format_exc())
