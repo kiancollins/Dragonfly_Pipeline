@@ -538,6 +538,31 @@ def _log_size(run_dir: Path) -> int:
         return -1
 
 
+PROGRESS_WIDTH = 104
+def clear_progress_bar():
+    """ Wipe the in-place bar so an ordinary print does not land on top of it.
+
+        Call before ANY other print inside the poll loop. Without it the two
+        collide and leave a mangled half-line, which makes a real warning hard to
+        read at exactly the moment you need to read it.   """
+    print("\r" + " " * PROGRESS_WIDTH + "\r", end="", flush=True)
+
+def _mmss(seconds) -> str:
+    """ 2591 -> '43:11'. A run is tens of minutes, so hours never appear. """
+    seconds = max(0, int(seconds))
+    return "%d:%02d" % (seconds // 60, seconds % 60)
+
+def progress_bar(done, total, stem, phase, elapsed, remaining, width=16):
+    """ Progress bar in terminal during Dragonfly phase of pipeline."""
+    fill = int(width * done / total) if total else 0
+    bar = "=" * fill + "-" * (width - fill)
+    eta = ("~%s left" % _mmss(remaining)) if remaining else "estimating"
+    line = "[%s] %d/%d  %-22s %-16s %s elapsed  %s" % (
+        bar, done, total, stem, phase or "starting", _mmss(elapsed), eta)
+    return line.ljust(PROGRESS_WIDTH)[:PROGRESS_WIDTH]
+
+
+
 def run_dragonfly(queue_path: Path, stems: list[str],
                   poll_secs: int = 5, stall_floor_secs: int = 720,
                   keep_open: bool = True) -> dict:
@@ -585,6 +610,13 @@ def run_dragonfly(queue_path: Path, stems: list[str],
     signature = None
     last_change = time.time()
 
+    # For the bar. section_times is how long each FINISHED section actually took,
+    # which makes a better estimate than PHASE_BUDGET_SECS: it is measured on this
+    # machine, on this data, and it self-corrects if a biopsy runs slow.
+    run_started = time.time()
+    section_started = time.time()
+    section_times = []
+
     try:
         while pending:
             stem = pending[0]
@@ -593,6 +625,7 @@ def run_dragonfly(queue_path: Path, stems: list[str],
 
             if status_file.exists():
                 time.sleep(0.5)                      # let the write land
+                clear_progress_bar()
                 try:
                     with open(status_file, encoding="utf-8") as fh:
                         results[stem] = json.load(fh)
@@ -600,9 +633,12 @@ def run_dragonfly(queue_path: Path, stems: list[str],
                     print("[run_dragonfly] %s status unreadable: %s" % (stem, exc))
                     results[stem] = None
                 state = (results[stem] or {}).get("state", "?")
-                print("[run_dragonfly] %s -> %s  (%d/%d)"
-                      % (stem, state, len(results), len(stems)))
+                took = time.time() - section_started
+                section_times.append(took)
+                print("[run_dragonfly] %s -> %s  (%d/%d, %s)"
+                      % (stem, state, len(results), len(stems), _mmss(took)))
                 pending.pop(0)
+                section_started = time.time()
                 signature, last_change = None, time.time()
                 continue
 
@@ -610,11 +646,13 @@ def run_dragonfly(queue_path: Path, stems: list[str],
             # crashed, or the queue and the stem list disagree. Either way,
             # waiting longer cannot help.
             if (run_root / "batch_done.json").exists():
+                clear_progress_bar()
                 print("[run_dragonfly] batch reported done with %d fiber(s) unaccounted for"
                       % len(pending))
                 break
 
             if proc.poll() is not None:
+                clear_progress_bar()
                 print("[run_dragonfly] Dragonfly exited early (code %s)" % proc.returncode)
                 break
 
@@ -627,10 +665,22 @@ def run_dragonfly(queue_path: Path, stems: list[str],
             phase = beat.split(" ", 1)[1] if " " in beat else None
             budget = max(PHASE_BUDGET_SECS.get(phase, 600), stall_floor_secs)
             if time.time() - last_change > budget:
+                clear_progress_bar()
                 print("[run_dragonfly] STALLED: %s has not moved in phase '%s' for %ds"
                       % (stem, phase or "not started", budget))
                 print("[run_dragonfly] most likely a modal dialog -- look at the window")
                 break
+
+            # Redrawn in place every poll. The estimate is the mean of finished
+            # sections times what is left, minus however far into the current one
+            # we already are. Nothing to go on until the first one finishes, and
+            # progress_bar says "estimating" rather than guessing.
+            mean = (sum(section_times) / len(section_times)) if section_times else 0
+            remaining = max(0.0, mean * len(pending) - (time.time() - section_started)) \
+                if mean else 0
+            print("\r" + progress_bar(len(results), len(stems), stem, phase,
+                                      time.time() - run_started, remaining),
+                  end="", flush=True)
 
             time.sleep(poll_secs)
 
@@ -642,7 +692,6 @@ def run_dragonfly(queue_path: Path, stems: list[str],
         while (not (run_root / "batch_done.json").exists() and proc.poll() is None
                and time.time() < deadline):
             time.sleep(1)
-
         # Only with --close-dragonfly: kill the pid df_fiber_queue reported.
         # proc.pid is the splash launcher, which re-execs -- killing it can leave
         # the real process running forever.
