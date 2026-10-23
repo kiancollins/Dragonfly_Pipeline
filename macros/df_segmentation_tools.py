@@ -128,7 +128,7 @@ def contour_mesh(roi, title, isovalue=50.0, sampling=4, opacity=0.1):
 
 
 # Tuned by eye against real nuclei on 2026-10-19, not taken from the defaults.
-FAST_SPLIT_ERODE_LAYERS = 7      # see fast_split: BELOW ~10 this is the live control
+FAST_SPLIT_ERODE_LAYERS = 8      # see fast_split: BELOW ~10 this is the live control
 FAST_SPLIT_RESERVE_LAYERS = 4    # 5 and 6 both lost splits that were obviously right
 
 

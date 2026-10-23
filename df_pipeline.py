@@ -90,7 +90,7 @@ NUCLEOLI_SPLIT_METHOD = "cc"
 # obviously-correct splits, cleans up a 3-nucleus cluster, and leaves an ambiguous
 # end-to-end pair whole, which is the preferred failure. Reserve 5 and 6 were both
 # tried and lost good splits.
-FAST_SPLIT_ERODE_LAYERS   = 7
+FAST_SPLIT_ERODE_LAYERS   = 8
 FAST_SPLIT_RESERVE_LAYERS = 4     # lower splits more aggressively
 FAST_SPLIT_NON_HOMOGENEOUS = True # seed cleanup, for objects of varied shape and size
 NUCLEI_DEBRIS_UM3 = 41.8     # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um. The real cut (5 um ESD) is in Python
