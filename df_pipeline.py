@@ -828,7 +828,8 @@ def discover(from_stage: str, only: list[str]) -> list[str]:
             nested = sorted({p.parent for p in RAW_DIR.glob("*/*.nd2")})
             if nested:
                 print("[discover] no ND2 files directly in %s, but %d subfolder(s) "
-                      "have them. Point --raw-dir at ONE of these:" % (RAW_DIR, len(nested)))
+                      "have them.\n  Add --all-biopsies to run them all one at a "
+                      "time, or point --raw-dir at ONE of these:" % (RAW_DIR, len(nested)))
                 for folder in nested[:15]:
                     print("    %s   (%d nd2)" % (folder, len(list(folder.glob("*.nd2")))))
                 if len(nested) > 15:
@@ -985,6 +986,124 @@ def save_report(run_id: str, text: str) -> Path:
     return path
 
 
+def biopsy_folders(parent: Path) -> list:
+    """ Subfolders of `parent` that directly contain ND2 files, sorted. """
+    return sorted({p.parent for p in parent.glob("*/*.nd2")})
+
+
+def biopsy_done(folder: Path) -> bool:
+    """ Has every section in this biopsy already been analysed?
+
+        Lets a 60-hour run be interrupted and restarted without redoing work.
+        Keyed on the per-section summary because that is the last thing written
+        for a section, so a half-finished one is never mistaken for a done one. """
+    sections = PROJECT_ROOT / "Dragonfly Analysis" / \
+        os.environ.get("MYO_OUTPUT_DIR", "output_data") / "per_section"
+    stems = [f.stem for f in folder.glob("*.nd2")
+             if parse_stem_ok(f.stem)]
+    if not stems:
+        return True                       # nothing analysable in here
+    return all((sections / s / ("%s_summary.csv" % s)).exists() for s in stems)
+
+
+def parse_stem_ok(stem: str) -> bool:
+    """ Does this filename parse as a section? Overview scans, ECM images and
+        fiber bundles do not, and the pipeline skips them. """
+    try:
+        sys.path.insert(0, str(PROJECT_ROOT / "src"))
+        from loading import parse_fiber_name
+        return bool(parse_fiber_name(stem)["matched"])
+    except Exception:
+        return True                       # cannot tell -- let the pipeline decide
+
+
+def clear_split_images(folder: Path) -> int:
+    """ Delete the split images belonging to ONE biopsy, between biopsies.
+
+        A biopsy is ~68 GB of TIFs and there are 34 of them, so without this a
+        full sweep fills the disk around the fourth one.
+
+        Deletes ONLY the two TIFs for each stem in that biopsy, derived through
+        tif_paths so it can never drift from what Fiji wrote. It does not empty
+        the folder, so anything the run did not create survives -- this is the
+        first thing in the pipeline that deletes without asking, and it should
+        only ever remove what it made.   """
+    removed = 0
+    for nd2 in sorted(folder.glob("*.nd2")):
+        for tif in tif_paths(nd2.stem):
+            try:
+                if tif.exists():
+                    tif.unlink()
+                    removed += 1
+            except Exception as exc:
+                print("[clear_split_images] could not delete %s: %s" % (tif.name, exc))
+    return removed
+
+
+def run_all_biopsies(parent: Path, args) -> int:
+    """ Run every biopsy under `parent`, one at a time, clearing between them.
+
+        Not a recursive glob. Fiji splits every ND2 in the folder it is given
+        BEFORE Dragonfly starts, so pointing it at a drive with ~1000 sections
+        would try to write ~2.3 TB of TIFs before segmenting anything. One
+        biopsy at a time with a clear-down between is the only shape that fits
+        on disk.
+
+        Each biopsy is a full, independent run with its own run folder and
+        report, so one failing cannot take down the rest.   """
+    folders = biopsy_folders(parent)
+    if not folders:
+        print("[all-biopsies] no subfolder of %s contains ND2 files" % parent)
+        return 1
+
+    print("\n%s\n%d biopsy folder(s) under %s\n%s" % ("=" * 70, len(folders), parent, "=" * 70))
+    todo = []
+    for folder in folders:
+        done = biopsy_done(folder)
+        print("  %-46s %s" % (folder.name, "already analysed, skipping" if done else "queued"))
+        if not done:
+            todo.append(folder)
+    if not todo:
+        print("\nevery biopsy is already analysed -- nothing to do")
+        return 0
+    print("\nrunning %d, clearing split images between each" % len(todo))
+
+    outcomes = {}
+    started = time.time()
+    for i, folder in enumerate(todo, start=1):
+        print("\n%s\n[all-biopsies] %d/%d  %s\n%s"
+              % ("=" * 70, i, len(todo), folder.name, "=" * 70))
+        sub = ["--raw-dir", str(folder)]
+        if args.from_stage != "fiji":
+            sub += ["--from-stage", args.from_stage]
+        if args.close_dragonfly:
+            sub.append("--close-dragonfly")
+        if args.session_batch != SESSION_BATCH_SIZE:
+            sub += ["--session-batch", str(args.session_batch)]
+        if args.output_tag:
+            sub += ["--output-tag", args.output_tag]
+
+        try:
+            code = main(sub)
+        except BaseException as exc:
+            # One biopsy must never take down the other 33.
+            code = -1
+            print("[all-biopsies] %s CRASHED: %s: %s" % (folder.name, type(exc).__name__, exc))
+            print(traceback.format_exc())
+        outcomes[folder.name] = code
+
+        freed = clear_split_images(folder)
+        print("[all-biopsies] cleared %d split image(s) for %s" % (freed, folder.name))
+
+    print("\n%s\n[all-biopsies] %d biopsy(s) in %.1f h\n%s"
+          % ("=" * 70, len(todo), (time.time() - started) / 3600, "=" * 70))
+    meaning = {0: "ok", 1: "nothing to run", 2: "a section failed",
+               3: "stage failure", -1: "crashed"}
+    for name, code in outcomes.items():
+        print("  %-46s %s" % (name, meaning.get(code, "exit %s" % code)))
+    return 0 if all(c == 0 for c in outcomes.values()) else 2
+
+
 def main(argv: list[str] = None) -> int:
     """ Exit codes: 0 all ok, 1 nothing to run / bad arguments, 2 at least one
         fiber failed somewhere, 3 stage-level failure (workbook locked, Fiji
@@ -1010,6 +1129,11 @@ def main(argv: list[str] = None) -> int:
                              "normally on an external drive, so they never have to be "
                              "copied locally. The split images still go to input_data. "
                              "(default: Dragonfly Analysis/raw_data)")
+    parser.add_argument("--all-biopsies", action="store_true",
+                        help="with --raw-dir pointing at a PARENT folder, run every "
+                             "biopsy under it one at a time, deleting each one's "
+                             "split images before the next. Skips biopsies already "
+                             "analysed, so an interrupted sweep can be restarted")
     parser.add_argument("--session-batch", type=int, default=SESSION_BATCH_SIZE,
                         metavar="N",
                         help="save a .ORSSession every N sections and release them "
@@ -1025,6 +1149,18 @@ def main(argv: list[str] = None) -> int:
 
     if args.from_stage == "analysis" and not args.only:
         parser.error("--from-stage analysis needs at least one --only STEM")
+
+    if args.all_biopsies:
+        if not args.raw_dir:
+            parser.error("--all-biopsies needs --raw-dir pointing at the parent "
+                         "folder that holds the biopsy folders")
+        if args.only:
+            parser.error("--all-biopsies and --only do not go together: one runs "
+                         "everything, the other runs one section")
+        parent = Path(args.raw_dir).expanduser()
+        if not parent.is_dir():
+            parser.error("--raw-dir does not exist: %s" % parent)
+        return run_all_biopsies(parent, args)
 
     # Before anything reads it. Rebound in globals() because discover() and
     # run_fiji() both resolve RAW_DIR at call time.
