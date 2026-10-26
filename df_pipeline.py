@@ -820,7 +820,18 @@ def discover(from_stage: str, only: list[str]) -> list[str]:
         if not RAW_DIR.is_dir():
             print("[discover] raw folder does not exist: %s" % RAW_DIR)
             return []
-        stems = [f.stem for f in sorted(RAW_DIR.glob("*.nd2"))]
+        # Only files that parse as sections. Every biopsy folder carries extras
+        # -- overview scans like 24_Wu_7_D3_L, ECM images, fiber bundles -- and
+        # Fiji correctly refuses them (an overview has one channel, not two).
+        # Before this they stayed in the stem list and were reported as failed
+        # sections, so NO biopsy could ever come back clean and a real failure
+        # was buried in noise that was never a section to begin with.
+        all_nd2 = sorted(RAW_DIR.glob("*.nd2"))
+        stems = [f.stem for f in all_nd2 if parse_stem_ok(f.stem)]
+        skipped = [f.stem for f in all_nd2 if not parse_stem_ok(f.stem)]
+        if skipped:
+            print("[discover] ignoring %d file(s) that are not sections: %s"
+                  % (len(skipped), ", ".join(skipped)))
         if not stems:
             # The easy mistake with --raw-dir is pointing at the drive root rather
             # than one biopsy folder. Say which folders are there instead of just
@@ -1073,11 +1084,19 @@ def run_all_biopsies(parent: Path, args) -> int:
     for i, folder in enumerate(todo, start=1):
         print("\n%s\n[all-biopsies] %d/%d  %s\n%s"
               % ("=" * 70, i, len(todo), folder.name, "=" * 70))
-        sub = ["--raw-dir", str(folder)]
+        # ALWAYS close Dragonfly at the end of each biopsy. This is not optional
+        # in a sweep: Dragonfly left open makes the NEXT launch back off silently
+        # and write no status, so every later biopsy stalls out and produces
+        # nothing. That is exactly what happened on 2026-10-23 -- biopsy one ran
+        # 30 sections perfectly, then 33 biopsies in a row did nothing and the
+        # sweep burned 10.5 hours waiting out stall timers.
+        #
+        # A kept session is for reviewing one biopsy by hand. It makes no sense
+        # across 34 of them, and session batching already saves the objects to
+        # disk at every group boundary, so nothing is lost by closing.
+        sub = ["--raw-dir", str(folder), "--close-dragonfly"]
         if args.from_stage != "fiji":
             sub += ["--from-stage", args.from_stage]
-        if args.close_dragonfly:
-            sub.append("--close-dragonfly")
         if args.session_batch != SESSION_BATCH_SIZE:
             sub += ["--session-batch", str(args.session_batch)]
         if args.output_tag:
@@ -1225,14 +1244,25 @@ def main(argv: list[str] = None) -> int:
             stems = [stem for stem in stems if verdict[stem] != "failed"]
 
         if "dragonfly" in stages and stems:
-            keep = not args.close_dragonfly
-            if keep and len(stems) > 20:
+            # Two separate things, and --close-dragonfly used to conflate them:
+            #   keep_open    leave the PROCESS running after the batch
+            #   keep_session let each fiber's objects accumulate in memory
+            #
+            # Session batching already releases objects at every group boundary,
+            # so the per-fiber release is redundant and would leave nothing for
+            # the boundary to save. Keeping them separate means a sweep can batch
+            # sessions AND still close Dragonfly at the end, which it must do or
+            # the next biopsy's launch backs off and silently does nothing.
+            keep_open = not args.close_dragonfly
+            keep_session = True if args.session_batch else keep_open
+
+            if keep_session and not args.session_batch and len(stems) > 20:
                 print("[main] WARNING: %d sections will stay loaded in Dragonfly (~5 GB each, "
                       "127 GB on this machine). Pass --close-dragonfly for a batch this big."
                       % len(stems))
-            queue = write_jobs(stems, run_id, keep_session=keep,
+            queue = write_jobs(stems, run_id, keep_session=keep_session,
                                session_batch=args.session_batch)
-            results = run_dragonfly(queue, stems, keep_open=keep)
+            results = run_dragonfly(queue, stems, keep_open=keep_open)
             tidy_run_folder(queue.parent, results)
             for stem in stems:
                 st = results.get(stem)
