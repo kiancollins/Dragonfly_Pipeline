@@ -107,7 +107,15 @@ def save_and_clear_session(run_root, sessions_dir, stems):
         STAGED WRITE. saveSessionToFile writes straight to the path it is given,
         with no temporary file, so a failure part way through leaves a truncated
         .ORSSession where a good one used to be. It is written beside the target
-        and renamed only once the save reports success.
+        and swapped in with os.replace only once the save reports success.
+
+        RE-RUNS OVERWRITE, and say so. A session is a viewing artifact, not a
+        result: the measurements live in the CSVs and the workbook, which keep
+        superseded runs in their Duplicates tab. A session from an older run was
+        made with different settings, so keeping both would leave two files that
+        look equivalent and are not. At 13 GB each, versioning them would also
+        fill a drive in a few re-runs. The replacement is logged with the old
+        file's size and date so it is never silent.
 
         NEVER RAISES. This module's contract is that main() does not raise, and a
         session file is a convenience -- every measurement is already on disk by
@@ -137,9 +145,22 @@ def save_and_clear_session(run_root, sessions_dir, stems):
             if os.path.exists(staging):
                 os.remove(staging)
         else:
+            # os.replace, NOT remove-then-rename. The earlier version deleted the
+            # old file first, which left a window where neither existed -- undoing
+            # the whole point of staging the write. os.replace swaps atomically on
+            # Windows, so there is always one complete file at that path.
+            replaced = None
             if os.path.exists(final):
-                os.remove(final)
-            os.rename(staging, final)
+                replaced = (os.path.getsize(final) / 1e9,
+                            time.strftime("%Y-%m-%d %H:%M",
+                                          time.localtime(os.path.getmtime(final))))
+            os.replace(staging, final)
+            if replaced:
+                # Said out loud, the way the workbook records a superseded run.
+                # A session is a viewing artifact and the newest one should win,
+                # but silently destroying 13 GB deserves a line in the log.
+                _log(run_root, "  replaced an existing session (%.1f GB from %s)"
+                     % replaced)
             size_gb = os.path.getsize(final) / 1e9
             _log(run_root, "session saved: %s/%s  (%d section(s), %.1f GB, %.0fs)"
                  % (biopsy_folder(stems), os.path.basename(final), len(stems),

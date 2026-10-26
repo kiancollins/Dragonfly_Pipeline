@@ -396,14 +396,27 @@ def rebuild_master() -> Path:
     current = pd.DataFrame(fibers)
     n_sections = sum(len(frames) for frames in by_fiber.values())
 
+    # Superseded runs only. The newest run of a section is what Fiber_Summary
+    # shows, because a re-run overwrites that section's summary file and the
+    # workbook is rebuilt from those -- so the latest numbers are the main ones
+    # by default, which is what a re-run usually means.
+    #
+    # Duplicates therefore holds what was REPLACED, not every run. Including the
+    # current row here as well just repeats the main sheet and makes the tab
+    # harder to read, while losing the one thing it is for: seeing what a re-run
+    # changed.
     duplicates = pd.DataFrame()
     if HISTORY_CSV.exists():
         history = pd.read_csv(HISTORY_CSV)
         repeated = history["stem"].value_counts()
         repeated = repeated[repeated > 1].index
         if len(repeated):
-            duplicates = order_columns(history[history["stem"].isin(repeated)]
-                                       .sort_values(["stem", "run_utc"]))
+            older = (history[history["stem"].isin(repeated)]
+                     .sort_values(["stem", "run_utc"])
+                     .groupby("stem", as_index=False, group_keys=False)
+                     .apply(lambda g: g.iloc[:-1]))      # drop each stem's newest
+            if len(older):
+                duplicates = order_columns(older)
 
     # Surfaced in the workbook, not just in a CSV, because the workbook is what
     # actually gets opened. A failed section is otherwise invisible here: it has no
@@ -442,8 +455,8 @@ def rebuild_master() -> Path:
 
     note = ""
     if not duplicates.empty:
-        note = (f" | {DUPLICATE_TAB}: {duplicates['stem'].nunique()} fiber(s) "
-                f"re-run, {len(duplicates)} rows")
+        note = (f" | {DUPLICATE_TAB}: {len(duplicates)} superseded row(s) from "
+                f"{duplicates['stem'].nunique()} re-run section(s)")
     if not failures.empty:
         note += (f" | {FAILURES_TAB}: {len(failures)} recorded, "
                  f"{failures['stem'].nunique()} section(s)")
