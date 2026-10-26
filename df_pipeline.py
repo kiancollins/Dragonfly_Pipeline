@@ -1051,7 +1051,7 @@ def clear_split_images(folder: Path) -> int:
     return removed
 
 
-def run_all_biopsies(parent: Path, args) -> int:
+def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
     """ Run every biopsy under `parent`, one at a time, clearing between them.
 
         Not a recursive glob. Fiji splits every ND2 in the folder it is given
@@ -1066,6 +1066,23 @@ def run_all_biopsies(parent: Path, args) -> int:
     if not folders:
         print("[all-biopsies] no subfolder of %s contains ND2 files" % parent)
         return 1
+
+    # With --all-biopsies, --only names BIOPSY FOLDERS rather than sections,
+    # because that is the unit being run here. Matched case-insensitively, since
+    # these names are long and contain spaces and nobody should have to get the
+    # capitals right.
+    if selected:
+        wanted = {s.strip().lower() for s in selected}
+        chosen = [f for f in folders if f.name.lower() in wanted]
+        missing = wanted - {f.name.lower() for f in chosen}
+        if missing:
+            print("[all-biopsies] no biopsy folder named: %s"
+                  % ", ".join(sorted(missing)))
+            print("  available under %s:" % parent)
+            for f in folders:
+                print("    %s" % f.name)
+            return 1
+        folders = chosen
 
     print("\n%s\n%d biopsy folder(s) under %s\n%s" % ("=" * 70, len(folders), parent, "=" * 70))
     todo = []
@@ -1133,9 +1150,12 @@ def main(argv: list[str] = None) -> int:
         description="Fiji -> Dragonfly -> analysis in one command.")
     parser.add_argument("--from-stage", choices=STAGES, default="fiji",
                         help="start here and run every later stage (default: fiji)")
-    parser.add_argument("--only", action="append", default=[], metavar="STEM",
-                        help="run just this section, e.g. --only 18_BL_R_Fiber1-1_01. Repeatable. "
-                             "Required with --from-stage analysis")
+    parser.add_argument("--only", action="append", default=[], metavar="NAME",
+                        help="what to run, repeatable. With --all-biopsies this is "
+                             "a BIOPSY FOLDER name, matched case-insensitively and "
+                             "quoted if it contains spaces. Otherwise it is a "
+                             "section stem such as 18_BL_R_Fiber1-1_01. Required "
+                             "with --from-stage analysis")
     parser.add_argument("--output-tag", metavar="NAME",
                         help="write EVERYTHING this run produces into a parallel set "
                              "of folders instead of the usual ones: Dragonfly's CSVs "
@@ -1173,13 +1193,10 @@ def main(argv: list[str] = None) -> int:
         if not args.raw_dir:
             parser.error("--all-biopsies needs --raw-dir pointing at the parent "
                          "folder that holds the biopsy folders")
-        if args.only:
-            parser.error("--all-biopsies and --only do not go together: one runs "
-                         "everything, the other runs one section")
         parent = Path(args.raw_dir).expanduser()
         if not parent.is_dir():
             parser.error("--raw-dir does not exist: %s" % parent)
-        return run_all_biopsies(parent, args)
+        return run_all_biopsies(parent, args, selected=args.only)
 
     # Before anything reads it. Rebound in globals() because discover() and
     # run_fiji() both resolve RAW_DIR at call time.
