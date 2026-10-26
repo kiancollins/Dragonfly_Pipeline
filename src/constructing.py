@@ -357,6 +357,30 @@ def classify_nuclei(nuclei: pd.DataFrame) -> pd.DataFrame:
     return nuclei
 
 
+def flag_failed_splits(nuclei: pd.DataFrame, voxel_floor: int) -> pd.DataFrame:
+    """ Mark objects big enough that they are probably two nuclei the splitter
+        never separated.
+
+        Connected components fuses nuclei that share a voxel, and Fast Split does
+        not always break the pair, so a few objects per section are really two
+        counted as one. Nothing here removes them: the column is a LABEL, and every
+        count and average still includes them unless something downstream chooses
+        otherwise.
+
+        voxel_count, not volume_um3, because the threshold was read off voxel
+        counts by eye. The two are interchangeable at a fixed voxel size -- 0.01044
+        um3 on this biopsy -- but NOT across acquisitions at different spacing, so
+        a biopsy imaged differently needs the floor re-read rather than reused.
+
+        The cut is per-object and absolute, deliberately. A multiple of the
+        section median would adapt to a fiber whose nuclei run large, but the
+        median moves when a section happens to hold several fused pairs, which is
+        exactly when it must not move.   """
+    nuclei = nuclei.copy()
+    nuclei["failed_split"] = nuclei["voxel_count"] > voxel_floor
+    return nuclei
+
+
 def neighbor_features(nuclei: pd.DataFrame, ks=(3, 5)) -> pd.DataFrame:
     """ For each nucleus, describe its k nearest neighbours in 3D:
         how far away they are, and what shapes/orientations they have. """

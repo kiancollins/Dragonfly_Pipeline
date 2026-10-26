@@ -25,6 +25,15 @@ SMOOTH_UM        = 80
 DBSCAN_EPS       = 30
 DBSCAN_MIN       = 3
 
+# Above this many voxels an object is probably two nuclei the splitter never
+# separated, and failed_split marks it. Read off the 12 sections of subject 1 BL R
+# (2026-10-23, 649 objects): every fiber shows a break in its top tail, at
+# 53.8k->62.7k, 55.3k->63.0k, 54.2k->73.1k and 45.8k->65.4k. 58k clears all four.
+# 55k would land inside the second one, flagging the last normal nucleus with it.
+# Pooling the fibers hides the break, because their medians differ (29.6k-36.7k)
+# and stacking them fills the valley -- look per fiber when re-reading this.
+FAILED_SPLIT_VOXELS = 58000
+
 # Where a section's inputs live: the Dragonfly stage writes them to data/<stem>/.
 # Where Dragonfly wrote each section's CSVs and masks. MYO_DATA_DIR redirects it,
 # so a comparison run reads the Dragonfly output that belongs to it rather than the
@@ -148,6 +157,7 @@ def analyze_fiber(stem: str, plots: bool = False) -> dict:
     nuclei = distances_per_nuclei(fiber, nuclei, ref_points, ref_dirs, ref_arcs, centerline)
     nuclei = nuclei_orientation(nuclei, ref_dirs)
     nuclei = classify_nuclei(nuclei)
+    nuclei = flag_failed_splits(nuclei, FAILED_SPLIT_VOXELS)
 
     # Spatial organisation -----------------------------------------------
     nuclei = neighbor_features(nuclei)

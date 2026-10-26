@@ -64,9 +64,16 @@ def summarize_data(fiber: pd.DataFrame, nuclei: pd.DataFrame, nucleoli: pd.DataF
         linked, n_nucleoli, n_excluded, n_with = None, np.nan, np.nan, np.nan
         volume_ratio = pd.Series(dtype=float)
 
+    # An object flagged as two nuclei fused. Counted but NOT removed: n_nuclei
+    # still includes it, and so does every average. The column is here so a fiber
+    # with a lot of them can be spotted, and so the counts can be pooled upward.
+    n_failed = int(nuclei["failed_split"].sum()) if "failed_split" in nuclei.columns else np.nan
+
     # Nuclei and nucleoli -----------------------------------------------
     result = {"nuclei_per_mm": per_mm(n),
               "n_nuclei": n}
+    result["#_failed_split"] = n_failed
+    result["%_failed_split"] = pct(n_failed) if n_failed == n_failed else np.nan
 
     # Averaged over nuclei that HAVE at least one nucleolus, not over every
     # nucleus. Including the empty ones made this a blend of two different
@@ -221,6 +228,11 @@ def combine_sections(sections: pd.DataFrame) -> dict:
 
     # Nuclei and nucleoli -----------------------------------------------
     row["nuclei_per_mm"] = per(n, length_mm)
+    # Added up, like any other count. total() is NaN if ANY section lacks the
+    # column, so a fiber with one summary written before failed_split existed
+    # reads blank rather than under-reporting -- re-run the analysis to fill it.
+    row["#_failed_split"] = total("#_failed_split")
+    row["%_failed_split"] = per(total("#_failed_split"), n, 100)
     # Weighted by the nuclei the section's mean was actually taken over, which is
     # now the ones WITH a nucleolus, not all of them. Using n_nuclei here would
     # over-weight a section where few nuclei had any. weighted() drops zero-weight

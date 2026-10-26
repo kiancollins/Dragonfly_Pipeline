@@ -68,3 +68,6 @@ dapi_peak_over_background,"Peak DAPI intensity divided by background, same meani
 dapi_background,"Median DAPI intensity"
 dapi_p99,"99th percentile DAPI intensity"
 dapi_peak,"Brightest DAPI voxel in the sampled slices"
+failed_split,"TRUE when an object is above the 58000-voxel failed-split floor: probably two nuclei the splitter never separated. A label only -- the object is still counted in n_nuclei and in every average"
+#_failed_split,"Number of nuclei flagged failed_split. Added up across sections"
+%_failed_split,"Percent of nuclei flagged failed_split, out of n_nuclei"
