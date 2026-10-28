@@ -132,7 +132,62 @@ def tif_paths(stem: str) -> tuple[Path, Path]:
 # ------------------------------------------------------------
 # ------------------------------------------------------------
 # ------------------------------------------------------------ stage 1: Fiji --
-def run_fiji(status_path: Path, timeout_secs: int = 1800) -> dict | None:
+# Bio-Formats narrates its ND2 metadata parse, one line per block, hundreds of
+# lines per file. Nothing in it says what went wrong, so it is stripped before
+# the tail of a failed run is printed.
+FIJI_NOISE = ("Parsing block ", "Searching for blocks")
+
+
+def report_fiji_failure(log_path: Path, returncode) -> None:
+    """ Say WHY Fiji produced nothing.
+
+        Until 2026-10-27 run_fiji captured Fiji's output and then threw it away,
+        so when three biopsies died within seconds on 2026-10-26 the only record
+        was "Fiji wrote no status file" -- no exit code, no message, nothing to
+        work from. The whole output is now kept on disk and its tail printed
+        with the parsing chatter removed.   """
+
+    print("[run_fiji] Fiji exited with code %s and wrote no status file" % returncode)
+
+    # The macro's own log first: it is written by the macro, so it survives the
+    # launcher's unreliable console. Empty or missing means Fiji never got that
+    # far; a last line naming a file means that file is what killed it.
+    macro_log = log_path.with_name("fiji_macro.log")
+    if macro_log.exists():
+        lines = [ln for ln in macro_log.read_text(encoding="utf-8",
+                                                  errors="replace").splitlines() if ln.strip()]
+        if lines:
+            print("[run_fiji] the macro's own log ends with:")
+            for line in lines[-8:]:
+                print("    " + line)
+            print("[run_fiji] full macro log -> %s" % macro_log)
+        else:
+            print("[run_fiji] the macro's log is empty -- Fiji never reached the macro")
+    else:
+        print("[run_fiji] no macro log at all -- Fiji never reached the macro")
+
+    try:
+        output = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print("[run_fiji] could not read back %s: %s" % (log_path, exc))
+        return
+
+    lines = [ln for ln in output.splitlines()
+             if ln.strip() and not ln.startswith(FIJI_NOISE)]
+    if not lines:
+        # The launcher is a GUI-subsystem binary and warns that its console
+        # output is unreliable, so an empty capture is possible. The exit code
+        # above is still more than there used to be.
+        print("[run_fiji] Fiji printed nothing that was captured")
+    else:
+        print("[run_fiji] last %d line(s) of Fiji output:" % min(len(lines), 25))
+        for line in lines[-25:]:
+            print("    " + line)
+    print("[run_fiji] full output -> %s" % log_path)
+
+
+def run_fiji(status_path: Path, files: list[str] = None,
+             timeout_secs: int = 1800, log_path: Path = None) -> dict | None:
     """ Split every ND2 in RAW_DIR into per-channel TIFs, headlessly.
 
         Returns the parsed status dict, or None if Fiji never wrote one --
@@ -141,27 +196,69 @@ def run_fiji(status_path: Path, timeout_secs: int = 1800) -> dict | None:
         Does NOT decide per-fiber success. The counts in the status file cannot
         do that (see fiji_verdict).   """
 
-    # Build the arg and command for running the macro
+    # Build the arg and command for running the macro.
+    #
+    # files= carries the exact list discover() settled on. Without it the macro
+    # globs the raw folder itself and opens every .nd2 there, including the
+    # whole-biopsy overview scans -- which discover() had already excluded, and
+    # which crash Bio-Formats outright once they pass 2 GiB. The two must not
+    # each decide what a section is.
     arg = f"raw={RAW_DIR} | dapi={DAPI_DIR} | nucleolin={NUCLEOLIN_DIR} | status={status_path}"
+    macro_log = (log_path or status_path).with_name("fiji_macro.log")
+    arg += f" | log={macro_log}"
+    if files:
+        arg += " | files=" + ";".join(files)
     command = [FIJI_EXE, "--headless", "-batch", SPLIT_MACRO, arg]
 
     # Check for the input folders
     DAPI_DIR.mkdir(parents=True, exist_ok=True)
     NUCLEOLIN_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Run. Deleting the status file first means that if it exists afterwards,
-    # THIS run wrote it -- a leftover from a previous run can never be mistaken
-    # for a fresh result.
+    # Fiji's output goes straight into a FILE, not a pipe. Two reasons: it
+    # survives for reading after a failure, and a pipe is the less reliable of
+    # the two here -- the launcher is a GUI-subsystem binary that attaches to
+    # whatever console it finds, which is how Bio-Formats' chatter reached the
+    # terminal through a capture_output=True that was meant to swallow it.
+    #
+    # THIS LOG IS EMPTY AND THAT IS NOT A BUG HERE. Every fiji_output.log in
+    # the project is 0 bytes -- ten runs on 2026-10-27, all empty, while
+    # Bio-Formats' "Parsing block" chatter filled the terminal instead. The
+    # launcher writes to the console DEVICE it inherits rather than to the
+    # stdout handle it was handed, and it spawns the real JVM as a grandchild,
+    # so neither a pipe nor a file ever sees that output.
+    #
+    # CREATE_NO_WINDOW below denies it this process's console, which does
+    # silence the terminal -- measured 2026-10-28 on 7_D3_L_Fiber1-1_01: not one
+    # leaked line, TIFs written, 43s. It does NOT fill this log; the output goes
+    # nowhere now instead of to the console. A java InvocationTargetException
+    # seen in the terminal on 2026-10-27 appears in no log in the project, and
+    # that is still true.
+    #
+    # The macro's own fiji_macro.log is therefore the only record of the Fiji
+    # stage that actually survives, which is why report_fiji_failure reads it
+    # first. Keep writing this file anyway: it costs nothing, and if a future
+    # Fiji build ever honours the handles, the plumbing is already here.
+    log_path = log_path or status_path.with_name("fiji_output.log")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Deleting the status file first means that if it exists afterwards, THIS
+    # run wrote it -- a leftover from a previous run can never be mistaken for
+    # a fresh result.
     status_path.unlink(missing_ok=True)
     try:
-        subprocess.run(command, timeout=timeout_secs, capture_output=True)
+        with open(log_path, "wb") as sink:
+            done = subprocess.run(command, timeout=timeout_secs,
+                                  stdout=sink, stderr=subprocess.STDOUT,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         # timeout= kills the child and raises. Without this, a hung Fiji takes
         # down the whole pipeline run instead of failing one stage.
         print("[run_fiji] TIMED OUT after %ds -- Fiji was killed" % timeout_secs)
+        report_fiji_failure(log_path, "timed out")
         return None
 
     if not status_path.exists():
+        report_fiji_failure(log_path, done.returncode)
         return None
     with open(status_path, encoding="utf-8") as result:
         return json.load(result)
@@ -617,6 +714,7 @@ def run_dragonfly(queue_path: Path, stems: list[str],
     section_started = time.time()
     section_times = []
 
+    interrupted = False
     try:
         while pending:
             stem = pending[0]
@@ -684,14 +782,27 @@ def run_dragonfly(queue_path: Path, stems: list[str],
 
             time.sleep(poll_secs)
 
+    except BaseException:
+        # Ctrl-C, or anything else thrown out of the loop. Dragonfly is a
+        # SEPARATE process running a self-driving macro queue -- nothing in here
+        # keeps it alive, so stopping the poller used to leave it quietly
+        # segmenting every remaining section with no terminal left to say so.
+        # Stopping the watcher has to stop the work.
+        interrupted = True
+        print("")
+        print("[run_dragonfly] interrupted -- closing Dragonfly")
+        raise
     finally:
         # Give df_fiber_queue a moment to write batch_done.json after the last
         # section's status. Dragonfly stays open by default, so without this
-        # tidy_run_folder could delete the message files while it is still writing.
-        deadline = time.time() + 60
-        while (not (run_root / "batch_done.json").exists() and proc.poll() is None
-               and time.time() < deadline):
-            time.sleep(1)
+        # tidy_run_folder could delete the message files while it is still
+        # writing. Skipped when interrupted: no last section is coming, and a
+        # minute of apparent hanging after Ctrl-C reads as being ignored.
+        if not interrupted:
+            deadline = time.time() + 60
+            while (not (run_root / "batch_done.json").exists() and proc.poll() is None
+                   and time.time() < deadline):
+                time.sleep(1)
         # Only with --close-dragonfly: kill the pid df_fiber_queue reported.
         # proc.pid is the splash launcher, which re-execs -- killing it can leave
         # the real process running forever.
@@ -700,12 +811,14 @@ def run_dragonfly(queue_path: Path, stems: list[str],
             pid = int((run_root / "dragonfly_pid.txt").read_text().strip())
         except Exception:
             pass
-        if keep_open:
+        if keep_open and not interrupted:
             # Leave the session up so the images and segmentations can be
             # inspected. Nothing downstream waits on Dragonfly any more.
             print("[run_dragonfly] Dragonfly LEFT OPEN (pid %d)" % pid)
         else:
-            kill_pid(pid, "(batch finished)")
+            # keep_open is about reviewing a FINISHED batch. An interrupted one
+            # is not that, and leaving it open would mean leaving it running.
+            kill_pid(pid, "(interrupted)" if interrupted else "(batch finished)")
 
     for stem in pending:
         results.setdefault(stem, None)
@@ -1067,6 +1180,17 @@ def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
         print("[all-biopsies] no subfolder of %s contains ND2 files" % parent)
         return 1
 
+    # Once, before anything starts. Each biopsy also carries --defer-master so a
+    # workbook opened LATER costs only that rebuild, but there is no reason to
+    # begin a sweep that is already going to end with a stale workbook.
+    import python_analysis as pa
+    try:
+        pa.check_master_writable()
+    except PermissionError as exc:
+        print(exc)
+        print("[all-biopsies] not starting -- close the workbook and run again")
+        return 3
+
     # With --all-biopsies, --only names BIOPSY FOLDERS rather than sections,
     # because that is the unit being run here. Matched case-insensitively, since
     # these names are long and contain spaces and nobody should have to get the
@@ -1085,14 +1209,23 @@ def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
         folders = chosen
 
     print("\n%s\n%d biopsy folder(s) under %s\n%s" % ("=" * 70, len(folders), parent, "=" * 70))
-    todo = []
+    # Skipping exists for ONE reason: letting a 60-hour sweep be interrupted and
+    # restarted without redoing twenty biopsies. It has no business overriding an
+    # explicit request, so naming biopsies with --only always runs them, and
+    # --redo turns it off for a whole sweep.
+    rerun = bool(selected) or getattr(args, "redo", False)
+    todo, skipped = [], 0
     for folder in folders:
-        done = biopsy_done(folder)
+        done = False if rerun else biopsy_done(folder)
         print("  %-46s %s" % (folder.name, "already analysed, skipping" if done else "queued"))
+        skipped += done
         if not done:
             todo.append(folder)
+    if skipped:
+        print("  (add --redo to run the skipped one(s) again)")
     if not todo:
-        print("\nevery biopsy is already analysed -- nothing to do")
+        print("\nevery biopsy is already analysed -- nothing to do."
+              " Add --redo to run them again")
         return 0
     print("\nrunning %d, clearing split images between each" % len(todo))
 
@@ -1111,7 +1244,7 @@ def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
         # A kept session is for reviewing one biopsy by hand. It makes no sense
         # across 34 of them, and session batching already saves the objects to
         # disk at every group boundary, so nothing is lost by closing.
-        sub = ["--raw-dir", str(folder), "--close-dragonfly"]
+        sub = ["--raw-dir", str(folder), "--close-dragonfly", "--defer-master"]
         if args.from_stage != "fiji":
             sub += ["--from-stage", args.from_stage]
         if args.session_batch != SESSION_BATCH_SIZE:
@@ -1121,6 +1254,12 @@ def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
 
         try:
             code = main(sub)
+        except KeyboardInterrupt:
+            # One biopsy must never take down the other 33 -- but Ctrl-C is not
+            # one biopsy failing, it is being told to stop. Caught by the clause
+            # below, it moved on to the next biopsy instead.
+            print("[all-biopsies] interrupted -- stopping the sweep")
+            raise
         except BaseException as exc:
             # One biopsy must never take down the other 33.
             code = -1
@@ -1134,15 +1273,22 @@ def run_all_biopsies(parent: Path, args, selected: list = None) -> int:
     print("\n%s\n[all-biopsies] %d biopsy(s) in %.1f h\n%s"
           % ("=" * 70, len(todo), (time.time() - started) / 3600, "=" * 70))
     meaning = {0: "ok", 1: "nothing to run", 2: "a section failed",
-               3: "stage failure", -1: "crashed"}
+               3: "stage failure -- nothing was processed",
+               4: "every section ok, workbook not rebuilt", -1: "crashed"}
     for name, code in outcomes.items():
         print("  %-46s %s" % (name, meaning.get(code, "exit %s" % code)))
+    if any(code == 4 for code in outcomes.values()):
+        print("")
+        print("  the workbook is out of date, the sections are not. Close Excel "
+              "and run")
+        print("    python reanalyze_all.py --no-history")
     return 0 if all(c == 0 for c in outcomes.values()) else 2
 
 
 def main(argv: list[str] = None) -> int:
     """ Exit codes: 0 all ok, 1 nothing to run / bad arguments, 2 at least one
-        fiber failed somewhere, 3 stage-level failure (workbook locked, Fiji
+        fiber failed somewhere, 4 every fiber ok but the master workbook could
+        not be rebuilt, 3 stage-level failure (workbook locked at the start, Fiji
         wrote no status, master not rebuilt).   """
 
     import argparse
@@ -1169,8 +1315,8 @@ def main(argv: list[str] = None) -> int:
                              "copied locally. The split images still go to input_data. "
                              "(default: Dragonfly Analysis/raw_data)")
     parser.add_argument("--all-biopsies", action="store_true",
-                        help="with --raw-dir pointing at a PARENT folder, run every "
-                             "biopsy under it one at a time, deleting each one's "
+                        help="run every biopsy under --raw-dir (or under the "
+                             "default raw folder) one at a time, deleting each one's "
                              "split images before the next. Skips biopsies already "
                              "analysed, so an interrupted sweep can be restarted")
     parser.add_argument("--session-batch", type=int, default=SESSION_BATCH_SIZE,
@@ -1179,6 +1325,16 @@ def main(argv: list[str] = None) -> int:
                              "from memory, so each file is openable and a long run "
                              "does not grow. 0 keeps everything loaded for the whole "
                              "run (default: %d)" % SESSION_BATCH_SIZE)
+    parser.add_argument("--redo", action="store_true",
+                        help="run biopsies that have already been analysed "
+                             "instead of skipping them. The skipping is only "
+                             "there so an interrupted sweep can be restarted; "
+                             "naming biopsies with --only already implies this")
+    parser.add_argument("--defer-master", action="store_true",
+                        help="carry on when the master workbook is open instead "
+                             "of stopping, and leave rebuilding it to the next "
+                             "run. What a sweep passes to each biopsy, so one "
+                             "open workbook cannot cost it the segmentation")
     parser.add_argument("--close-dragonfly", action="store_true",
                         help="release each section's images and segmentations and "
                              "close Dragonfly when done. By default Dragonfly stays "
@@ -1190,10 +1346,11 @@ def main(argv: list[str] = None) -> int:
         parser.error("--from-stage analysis needs at least one --only STEM")
 
     if args.all_biopsies:
-        if not args.raw_dir:
-            parser.error("--all-biopsies needs --raw-dir pointing at the parent "
-                         "folder that holds the biopsy folders")
-        parent = Path(args.raw_dir).expanduser()
+        # Without --raw-dir, sweep the default raw folder. Biopsy folders live
+        # there whenever they have been copied off the drive, and requiring the
+        # path to be retyped for the folder the pipeline already reads by
+        # default was the only thing standing in the way.
+        parent = Path(args.raw_dir).expanduser() if args.raw_dir else RAW_DIR
         if not parent.is_dir():
             parser.error("--raw-dir does not exist: %s" % parent)
         return run_all_biopsies(parent, args, selected=args.only)
@@ -1207,6 +1364,17 @@ def main(argv: list[str] = None) -> int:
         os.environ["MYO_RAW_DIR"] = str(raw)
         globals()["RAW_DIR"] = raw
         print("[main] reading ND2 files from %s" % raw)
+
+    # A folder holding biopsy FOLDERS can only mean a sweep. Fiji splits the ND2s
+    # sitting directly in the folder it is given, so a parent folder has nothing
+    # for it to do -- and printing "add --all-biopsies" only means retyping the
+    # same command. Taken only when the folder has no sections of its own, so it
+    # can never pre-empt a normal run. Announced, never silent.
+    if (args.from_stage == "fiji" and not any(RAW_DIR.glob("*.nd2"))
+            and any(RAW_DIR.glob("*/*.nd2"))):
+        print("[main] %s holds biopsy folders, not sections -- running them one "
+              "at a time" % RAW_DIR)
+        return run_all_biopsies(RAW_DIR, args, selected=args.only)
 
     # BEFORE python_analysis or writing are imported, because both read these at
     # import time into module constants that everything else closes over. Rebinding
@@ -1239,7 +1407,15 @@ def main(argv: list[str] = None) -> int:
         pa.check_master_writable()
     except PermissionError as exc:
         print(exc)
-        return 3
+        if not args.defer_master:
+            return 3
+        # Inside a sweep this must not be fatal. The workbook is rebuilt from
+        # scratch out of the per-section summaries every time, so skipping one
+        # rebuild costs nothing, while abandoning the biopsy throws away the
+        # segmentation too. On 2026-10-27 two biopsies did no work at all
+        # because Excel happened to be open.
+        print("[main] --defer-master: processing the sections anyway, and leaving "
+              "the workbook to the next run that finds it closed")
 
     # One id for the whole run: the Dragonfly launch folder and run_report.txt share it.
     run_id = new_run_id()
@@ -1250,12 +1426,26 @@ def main(argv: list[str] = None) -> int:
     try:
         if "fiji" in stages:
             before = scan_existing(stems)                  # snapshot BEFORE Fiji
-            status = run_fiji(STATUS_FILE)
+            # Fiji's own chatter no longer reaches the terminal, so these two
+            # lines are the only sign the stage is alive -- and it is minutes of
+            # silence on a 30-section biopsy. Say what it is doing, then what
+            # happened; the detail is in fiji_output.log either way.
+            print("[fiji] splitting %d section(s) into DAPI + NUCLEOLIN TIFs" % len(stems))
+            fiji_started = time.time()
+            status = run_fiji(STATUS_FILE,
+                              files=[stem + ".nd2" for stem in stems],
+                              log_path=RUN_ROOT / run_id / "fiji_output.log")
             if status is None:
                 note = "STOPPED: Fiji wrote no status file"
                 print("[main] Fiji wrote no status file -- stopping")
                 return 3
             verdict = fiji_verdict(stems, before)
+            outcomes = list(verdict.values())
+            print("[fiji] done in %.0fs -- %d split, %d already present, %d failed"
+                  % (time.time() - fiji_started,
+                     outcomes.count("ok"),
+                     outcomes.count("skipped_existing"),
+                     outcomes.count("failed")))
             for stem in stems:
                 report[stem]["fiji"] = verdict[stem]
             stems = [stem for stem in stems if verdict[stem] != "failed"]
@@ -1291,11 +1481,14 @@ def main(argv: list[str] = None) -> int:
             for stem, outcome in results.items():
                 report[stem]["analysis"] = outcome
 
-        if master_ok is False:
-            return 3
         failed = any(row.get(stage) not in ("ok", "skipped_existing")
                      for row in report.values() for stage in stages)
-        return 2 if failed else 0
+        if failed:
+            return 2
+        # Its own code, not 3. Every section ran and every result is on disk;
+        # only the workbook is stale. Reported as a stage failure, it was
+        # indistinguishable from a biopsy that produced nothing at all.
+        return 4 if master_ok is False else 0
 
     except BaseException as exc:
         note = "RUN CRASHED -- %s: %s" % (type(exc).__name__, exc)

@@ -66,6 +66,7 @@ var statusFile = "";
 var rawDir     = "";
 var dapiDir    = "";
 var nucleolinDir    = "";
+var logFile    = "";
 var nd2count   = 0;
 var processed  = 0;
 var skipped    = 0;
@@ -83,6 +84,8 @@ if (headless) {
     rawDir     = ensureSep(argValue(arg, "raw"));
     dapiDir    = ensureSep(argValue(arg, "dapi"));
     nucleolinDir    = ensureSep(argValue(arg, "nucleolin"));
+    logFile    = argValue(arg, "log");
+    filesArg   = argValue(arg, "files");
 
     if (rawDir == "" || dapiDir == "" || nucleolinDir == "")
         bail("argument must supply raw=, dapi= and nucleolin=, separated by | . Got: " + arg);
@@ -106,11 +109,38 @@ if (headless) {
     if (!File.exists(nucleolinDir)) File.makeDirectory(nucleolinDir);
 }
 
-// ---- find every ND2 in the raw folder -------------------------------------
-list = getFileList(rawDir);
+// ---- which ND2s to process -------------------------------------------------
+// files= is the list df_pipeline.discover() already settled on, and it is the
+// ONLY thing that decides what counts as a section. The macro must not work that
+// out again: globbing the folder is what fed Bio-Formats the whole-biopsy
+// overview scans, and one over 2 GiB overflows the signed int sizing its byte
+// array -- 24_Wu_5_Day3_L.nd2, 2.58 GB, threw
+// NegativeArraySizeException: -1716615086, which is exactly that file's pixel
+// data read as a signed 32-bit int. There is no try/catch in this language, so
+// it killed the macro before one section was written and the run reported only
+// "Fiji wrote no status file". Three biopsies were lost that way on 2026-10-26
+// and again on 2026-10-27.
+//
+// Copying the section-name rule in here instead was the other option, and is
+// what CLAUDE.md forbids: parse_fiber_name is the one naming convention.
+//
+// No files= means a person is running this by hand from the GUI, and it globs
+// exactly as it always did.
 nd2s = newArray(0);
-for (i = 0; i < list.length; i++) {
-    if (isND2(list[i])) nd2s = Array.concat(nd2s, list[i]);
+if (filesArg != "") {
+    wanted = split(filesArg, ";");
+    for (i = 0; i < wanted.length; i++) {
+        if (wanted[i] == "") continue;
+        if (File.exists(rawDir + wanted[i]))
+            nd2s = Array.concat(nd2s, wanted[i]);
+        else
+            logLine("MISSING  " + wanted[i]);
+    }
+} else {
+    list = getFileList(rawDir);
+    for (i = 0; i < list.length; i++) {
+        if (isND2(list[i])) nd2s = Array.concat(nd2s, list[i]);
+    }
 }
 
 if (nd2s.length == 0)
@@ -119,6 +149,7 @@ if (nd2s.length == 0)
          " not the parent folder.");
 
 nd2count = nd2s.length;   // global, so writeStatus() can see it
+logLine("start: " + nd2count + " file(s) from " + rawDir);
 run("Bio-Formats Macro Extensions");
 
 // ---- process each file -----------------------------------------------------
@@ -131,6 +162,8 @@ skipLog   = "";
 for (i = 0; i < nd2s.length; i++) {
     name = nd2s[i];
     path = rawDir + name;
+    logLine("[" + (i + 1) + "/" + nd2s.length + "] " + name);
+    if (headless) print("[fiji] " + (i + 1) + "/" + nd2s.length + "  " + name);
     stem = substring(name, 0, lastIndexOf(name, "."));
 
     dapiOut = dapiDir + stem + DAPI_TOKEN + OUT_EXT;
@@ -216,6 +249,7 @@ if (skipped > 0) {
           "(nothing was written for these)\n \n" + skipLog;
 }
 
+logLine("done: " + processed + " processed, " + skipped + " skipped");
 if (headless) {
     print(msg);
     writeStatus("ok", "");
@@ -224,6 +258,22 @@ if (headless) {
 }
 
 // ============================= functions ===================================
+
+// Append one timestamped line to the macro's own log.
+//
+// WHY THIS EXISTS. Fiji's launcher is a GUI-subsystem binary -- fiji.bat exists
+// only to allocate a console for it -- so its stdout reaches neither a pipe nor
+// a file the caller hands it, and it says so itself: "GUI program launched from
+// unknown parent process. Console output may be unreliable." Every capture
+// df_pipeline tried came back empty. A file this macro writes itself is the only
+// record that survives, and an empty one is informative too: it means Fiji never
+// reached the macro at all.
+function logLine(msg) {
+    if (logFile == "") return;
+    getDateAndTime(yr, mo, dow, dy, hr, mn, sc, ms);
+    File.append(IJ.pad(hr, 2) + ":" + IJ.pad(mn, 2) + ":" + IJ.pad(sc, 2) +
+                "  " + msg, logFile);
+}
 
 // True for .nd2 (case-insensitive). Subfolders come back from getFileList with
 // a trailing separator, so they fail this test and are ignored.
