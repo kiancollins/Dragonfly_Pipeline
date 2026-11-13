@@ -121,7 +121,10 @@ def analyze_fiber(stem: str, plots: bool = False) -> dict:
     nucleoli = None
     if paths["nucleoli"] is not None:
         nucleoli = load_nucleoli(str(paths["nucleoli"]))
+        if nucleoli.empty:
+            raise ValueError(f"{stem}: The nucleoli export is empty. Dragonfly found zero nucleoli for this section.")
         nuclei, nucleoli = connect_objects(nuclei, nucleoli)
+
 
     # Fiber axis ---------------------------------------------------------
     fiber_center, fiber_direction = derive_fiber_axis(nuclei)
