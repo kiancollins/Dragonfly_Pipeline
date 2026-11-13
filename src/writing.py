@@ -325,6 +325,11 @@ def check_master_writable() -> None:
         raise PermissionError(_locked_message()) from None
 
 
+# Master row order. The first two are what the sheet is read by; the rest are
+# tiebreakers only. See sort_fibers for why these are not sorted as strings.
+SORT_COLS = ["subject", "fiber", "timepoint", "leg", "type"]
+
+
 def order_columns(df: pd.DataFrame) -> pd.DataFrame:
     """ Identity (META_COLS) first, everything else in its existing order, then
         TRAILING_COLS last. Columns a frame lacks are skipped, never invented.
@@ -338,6 +343,36 @@ def order_columns(df: pd.DataFrame) -> pd.DataFrame:
     tail = [c for c in TRAILING_COLS if c in df.columns]
     middle = [c for c in df.columns if c not in lead and c not in tail]
     return df[lead + middle + tail]
+
+
+def sort_fibers(df: pd.DataFrame) -> pd.DataFrame:
+    """ Row order for the master: subject ascending, then fiber ascending.
+
+        Sorted NUMERICALLY, which is the whole point. NAME_PATTERN captures
+        subject and fiber as digit strings, so the lexicographic order they
+        arrive in reads 1, 10, 11, 12, 14, 17, 18, 2 -- the sheet was sorted,
+        just not the way anyone reads it.
+
+        Subject then fiber is the order asked for; timepoint, leg and type only
+        break ties, so the same fiber number from two timepoints keeps a stable
+        position instead of whichever combine_sections happened to reach first.
+        They are compared as text, since BL/D3 and L/R are not numbers.
+
+        A name that failed NAME_PATTERN has None in these columns. to_numeric
+        turns that into NaN and na_position puts it last, so unparsed rows
+        collect at the bottom of the sheet rather than scattering through it.   """
+
+    keys = [c for c in SORT_COLS if c in df.columns]
+    if df.empty or not keys:
+        return df
+
+    def key(values):
+        numeric = pd.to_numeric(values, errors="coerce")
+        return numeric if numeric.notna().any() else values.astype("string")
+
+    order = pd.DataFrame({c: key(df[c]) for c in keys}, index=df.index)
+    return df.loc[order.sort_values(keys, na_position="last").index].reset_index(drop=True)
+
 
 
 def column_key(columns) -> pd.DataFrame:
@@ -372,7 +407,9 @@ def rebuild_master() -> Path:
                         every column, one row per imaged section of that fiber,
                         gathered from the per_section summary CSVs
         Fiber_Summary   ONE row per fiber: its sections pooled by
-                        combine_sections, which sets the master's columns and order
+                        combine_sections, which sets the master's columns and their
+                        order. Rows are ordered by sort_fibers -- subject, then
+                        fiber, both ascending and both numeric
         Duplicates      every run of any section that has been run more than once,
                         oldest first, so you can diff a re-run against what it
                         replaced and see whether the inputs or the parameters moved   """
@@ -393,7 +430,7 @@ def rebuild_master() -> Path:
         sections = order_columns(pd.concat(by_fiber[fid], ignore_index=True).sort_values(ID_COL))
         write_atomically(FIBERS_DIR / f"{fid}.csv", lambda tmp: sections.to_csv(tmp, index=False))
         fibers.append(combine_sections(sections))
-    current = pd.DataFrame(fibers)
+    current = sort_fibers(pd.DataFrame(fibers))
     n_sections = sum(len(frames) for frames in by_fiber.values())
 
     # Superseded runs only. The newest run of a section is what Fiber_Summary
