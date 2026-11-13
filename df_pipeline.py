@@ -208,7 +208,62 @@ def run_fiji(status_path: Path, files: list[str] = None,
     arg += f" | log={macro_log}"
     if files:
         arg += " | files=" + ";".join(files)
-    command = [FIJI_EXE, "--headless", "-batch", SPLIT_MACRO, arg]
+    # WHY pythonw.exe IS IN THE MIDDLE. The launcher is a GUI-subsystem binary with
+    # no stdout of its own, so it calls AttachConsole(ATTACH_PARENT_PROCESS) and
+    # writes to the console of its PARENT -- this interpreter's, which is the
+    # user's shell. Hundreds of "Parsing block" lines per file land there while
+    # the redirected handles catch nothing.
+    #
+    # The parent is the only part that matters, and these three all failed on a
+    # real terminal (2026-10-28) because none of them changed it. Do not try
+    # them again:
+    #   CREATE_NO_WINDOW              -- still attached to the parent's console
+    #   DETACHED_PROCESS              -- ditto; it governs inheritance, not
+    #                                    parentage
+    #   --jaunch-skip-console-check   -- fiji.bat's own flag; no effect here
+    #
+    # So the parent becomes a console-less one: pythonw.exe, which is the same
+    # interpreter built for the GUI subsystem and therefore has no console to
+    # find. It runs one line that execs Fiji and passes the exit code back. The
+    # attach walks up to pythonw, finds nothing, and the chatter has nowhere to
+    # go. Verified from a REAL terminal, 2026-10-28, 7_D3_L_Fiber2-1_01: not one
+    # leaked line, state ok, both TIFs written.
+    #
+    # IT DOES NOT FILL fiji_output.log, and nothing tried does. Fiji writes to a
+    # console or to nothing; denied a console it discards the output rather than
+    # falling back to the handle. Four attempts, all measured from a real
+    # terminal -- a captured pipe has no console and cannot tell the difference,
+    # which is how two of these were wrongly called fixed:
+    #     CREATE_NO_WINDOW             chatter stayed, log empty
+    #     DETACHED_PROCESS             chatter stayed, log empty
+    #     --jaunch-skip-console-check  chatter stayed, log empty
+    #     pythonw parent               chatter GONE, log still empty
+    # cmd /c as the parent silences it too and does capture cmd's OWN errors,
+    # but not Fiji's, and it cannot be quoted reliably: cmd strips the outer
+    # quotes of its command line before parsing, so the space in
+    # "C:\Users\Dreyer Lab\..." broke the command position --
+    #     'C:\Users\Dreyer' is not recognized as an internal or external command
+    # -- and the bare exe name with cwd set did not resolve either. pythonw
+    # takes argv as a list, so there is no shell to quote for; the inner command
+    # goes through as JSON for the same reason.
+    #
+    # The macro's own fiji_macro.log remains the only record of this stage, and
+    # report_fiji_failure reads it first for that reason.
+    inner = [str(FIJI_EXE), "--jaunch-skip-console-check",
+             "--headless", "-batch", str(SPLIT_MACRO), arg]
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if pythonw.exists():
+        command = [str(pythonw), "-c",
+                   "import json,subprocess,sys;"
+                   "sys.exit(subprocess.run(json.loads(sys.argv[1])).returncode)",
+                   json.dumps(inner)]
+    else:
+        # Nothing here is worth losing a run over. Without pythonw the chatter
+        # comes back and the log stays empty, exactly as before 2026-10-28, and
+        # the stage still works.
+        print("[run_fiji] no pythonw.exe beside %s -- Fiji's output will go to "
+              "the terminal" % sys.executable)
+        command = inner
 
     # Check for the input folders
     DAPI_DIR.mkdir(parents=True, exist_ok=True)
@@ -223,21 +278,31 @@ def run_fiji(status_path: Path, files: list[str] = None,
     # THIS LOG IS EMPTY AND THAT IS NOT A BUG HERE. Every fiji_output.log in
     # the project is 0 bytes -- ten runs on 2026-10-27, all empty, while
     # Bio-Formats' "Parsing block" chatter filled the terminal instead. The
-    # launcher writes to the console DEVICE it inherits rather than to the
-    # stdout handle it was handed, and it spawns the real JVM as a grandchild,
+    # launcher writes to the console DEVICE rather than to the stdout handle it
+    # was handed, and it re-execs the real JVM as a grandchild (see kill_pid),
     # so neither a pipe nor a file ever sees that output.
     #
-    # CREATE_NO_WINDOW below denies it this process's console, which does
-    # silence the terminal -- measured 2026-10-28 on 7_D3_L_Fiber1-1_01: not one
-    # leaked line, TIFs written, 43s. It does NOT fill this log; the output goes
-    # nowhere now instead of to the console. A java InvocationTargetException
-    # seen in the terminal on 2026-10-27 appears in no log in the project, and
-    # that is still true.
+    # WHY CREATE_NO_WINDOW ALONE WAS NOT ENOUGH, 2026-10-28. It gives the
+    # launcher a hidden console of its own, but a process can still call
+    # AttachConsole(ATTACH_PARENT_PROCESS) and walk UP to its parent's console
+    # -- this interpreter's, which is the user's terminal. So the chatter came
+    # back on a real run. It was tested first from a captured pipe, where there
+    # was no console to attach to and the test could not tell the difference;
+    # that result proved nothing. A console fix can only be tested from a real
+    # terminal.
     #
-    # The macro's own fiji_macro.log is therefore the only record of the Fiji
-    # stage that actually survives, which is why report_fiji_failure reads it
-    # first. Keep writing this file anyway: it costs nothing, and if a future
-    # Fiji build ever honours the handles, the plumbing is already here.
+    # DETACHED_PROCESS is the one that holds: the launcher gets NO console and
+    # none to inherit downward, so the grandchild has nothing to attach to
+    # either. CREATE_NEW_PROCESS_GROUP goes with it because a detached process
+    # no longer receives this console's Ctrl-C -- which it never usefully did
+    # anyway: Ctrl-C killed the poller while Fiji kept parsing and kept printing
+    # over the shell prompt. Detached and explicitly killed is honest about
+    # what was already happening.
+    #
+    # The macro's own fiji_macro.log stays the only record of the Fiji stage
+    # that survives, which is why report_fiji_failure reads it first. Keep
+    # writing this file anyway: it costs nothing, and if a future Fiji build
+    # ever honours the handles, the plumbing is already here.
     log_path = log_path or status_path.with_name("fiji_output.log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -245,14 +310,30 @@ def run_fiji(status_path: Path, files: list[str] = None,
     # run wrote it -- a leftover from a previous run can never be mistaken for
     # a fresh result.
     status_path.unlink(missing_ok=True)
+    fiji = None
     try:
         with open(log_path, "wb") as sink:
-            done = subprocess.run(command, timeout=timeout_secs,
-                                  stdout=sink, stderr=subprocess.STDOUT,
-                                  creationflags=subprocess.CREATE_NO_WINDOW)
+            fiji = subprocess.Popen(command, stdout=sink,
+                                    stderr=subprocess.STDOUT,
+                                    creationflags=subprocess.DETACHED_PROCESS
+                                    | subprocess.CREATE_NEW_PROCESS_GROUP)
+            done = subprocess.CompletedProcess(command,
+                                               fiji.wait(timeout=timeout_secs))
+    except KeyboardInterrupt:
+        # A detached Fiji outlives this interpreter, so Ctrl-C has to take it
+        # down by hand or it carries on splitting a biopsy nobody is waiting
+        # for -- and carries on printing into the shell that just got its
+        # prompt back. Straight to taskkill, not kill_pid: headless Fiji has no
+        # windows to ask politely, and 10s of WM_CLOSE on a Ctrl-C is 10s of
+        # looking hung.
+        kill_fiji_tree(fiji, "interrupted")
+        raise
     except subprocess.TimeoutExpired:
-        # timeout= kills the child and raises. Without this, a hung Fiji takes
-        # down the whole pipeline run instead of failing one stage.
+        # Popen.wait(timeout=) only RAISES -- unlike subprocess.run(timeout=),
+        # it leaves the process alive. Killing the tree here is what keeps the
+        # old promise in this message: without it a hung Fiji would be left
+        # running while the pipeline said it had been killed.
+        kill_fiji_tree(fiji, "timed out")
         print("[run_fiji] TIMED OUT after %ds -- Fiji was killed" % timeout_secs)
         report_fiji_failure(log_path, "timed out")
         return None
@@ -416,6 +497,26 @@ def kill_pid(pid: int, why: str = "") -> None:
 
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
     print("[kill_pid] killed %d %s" % (pid, why))
+
+
+def kill_fiji_tree(fiji, why: str) -> None:
+    """ Kill a detached Fiji and the JVM it re-execs, by PID.
+
+        Separate from kill_pid because the two want opposite things. kill_pid
+        posts WM_CLOSE first and waits up to 10s, which is right for an
+        interactive Dragonfly holding unsaved work; headless Fiji has no windows
+        to ask and nothing to save, and 10s of waiting on a Ctrl-C reads as a
+        hang. /T is the part that matters -- the launcher re-execs, so killing
+        the pid alone leaves the JVM parsing.
+
+        Takes the Popen rather than a pid so it is safe to call from a handler
+        that may run before the process ever started.   """
+
+    if fiji is None or fiji.poll() is not None:
+        return
+    subprocess.run(["taskkill", "/PID", str(fiji.pid), "/T", "/F"],
+                   capture_output=True)
+    print("[run_fiji] killed Fiji (pid %d) -- %s" % (fiji.pid, why))
 
 
 # --------------------------------------------------------- job + queue files --
