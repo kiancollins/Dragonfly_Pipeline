@@ -31,7 +31,7 @@ being asked and removed on 2026-09-15.)
 
 ```
 ND2 (raw_data/)
-  -> [Fiji, headless]         Dragonfly_Split_Images.ijm
+  -> [Fiji, headless]         split_images.ijm
        <stem>-DAPI.tif + <stem>-NUCLEOLIN.tif   (input_data/DAPI-nuclei/, input_data/NUCLEOLIN-nucleoli/)
   -> [Dragonfly, GUI]         df_fiber_queue -> df_process_segmentation (per section)
        3 CSVs + fiber mask + 2 saved segmentations   (data/<stem>/)
@@ -89,7 +89,7 @@ references/          the old pipeline, its paper, Battey 2023
 
 ## 3. Stage 1 — Fiji: ND2 → two TIFs
 
-`macros/Dragonfly_Split_Images.ijm`, run headless by `df_pipeline.run_fiji`. Splits each ND2
+`macros/split_images.ijm`, run headless by `df_pipeline.run_fiji`. Splits each ND2
 in `raw_data/` into `<stem>-DAPI.tif` and `<stem>-NUCLEOLIN.tif`. Skips an ND2 whose TIFs
 already exist. Output is **byte-identical to a hand export** (verified by SHA256).
 
@@ -655,7 +655,7 @@ From the August design and the gap against the old pipeline's output — none of
 - `src/` — `loading.py`, `filtering.py`, `constructing.py`, `summarize.py`, `writing.py`,
   `calculating.py`, `plotting.py`
 - `macros/` — `df_fiber_queue.py`, `df_process_segmentation.py`, `df_segmentation_tools.py`,
-  `Dragonfly_Split_Images.ijm`, `HOW_TO_USE_Dragonfly_Macros.txt`, `fiji_status.json`
+  `split_images.ijm`, `HOW_TO_USE_Dragonfly_Macros.txt`, `fiji_status.json`
 - `documents/` — `CURRENT_STATE.md`, `PIPELINE_PLAN.md`, `master_key.csv` (feeds the Key tab),
   `per-fiber_key.csv` (section/per-fiber columns, for people), `Dragonfly Bible.docx` (lab notes, out of date in places)
 - `references/` — `SF_analysis_pipeline.py`, `pipeline_paper.pdf`, Battey 2023

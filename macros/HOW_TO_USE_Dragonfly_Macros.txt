@@ -97,7 +97,7 @@ You never have to do this by hand. The same macro also runs from a command
 line, which is how the automated pipeline calls it:
 
    "C:\Users\Dreyer Lab\Fiji\fiji-windows-x64.exe" --headless -batch
-       "<path to>\Dragonfly_Split_Images.ijm"
+       "<path to>\split_images.ijm"
        "raw=<raw folder>|dapi=<DAPI folder>|nucleolin=<NUCLEOLIN folder>"
 
 (all on one line). No window opens and nothing waits for you. Add

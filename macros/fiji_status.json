@@ -1,11 +1,11 @@
 {
   "stage": "fiji",
   "state": "ok",
-  "raw_dir": "C:/Users/Dreyer Lab/Desktop/3D_Analysis_Pipeline/Dragonfly Analysis/raw_data/",
+  "raw_dir": "D:/24_Wu_Nucleolus/Subject 24 D3 L/",
   "dapi_dir": "C:/Users/Dreyer Lab/Desktop/3D_Analysis_Pipeline/Dragonfly Analysis/input_data/DAPI-nuclei/",
   "nucleolin_dir": "C:/Users/Dreyer Lab/Desktop/3D_Analysis_Pipeline/Dragonfly Analysis/input_data/NUCLEOLIN-nucleoli/",
-  "found": 27,
-  "processed": 27,
+  "found": 28,
+  "processed": 28,
   "skipped": 0,
   "error": ""
 }

@@ -364,7 +364,7 @@ Subject 7's three centerline failures. The drive holds 7 biopsy folders; the wid
 **Uncommitted on `dragonfly-2027`**
 - **`failed_split`**: objects above 58,000 voxels labelled as probably two nuclei. A label only.
 - The 2026-10-27/28 changes above, in `df_pipeline.py` and
-  `macros/Dragonfly_Split_Images.ijm`.
+  `macros/split_images.ijm`.
 
 ---
 

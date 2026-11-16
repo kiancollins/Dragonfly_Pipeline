@@ -77,7 +77,7 @@ test runner.
 Three stages, each isolated from the next by files on disk.
 
 **1. Fiji** splits each ND2 into a DAPI and a NUCLEOLIN TIF, headless, driven by
-`macros/Dragonfly_Split_Images.ijm`. Fiji returns no usable exit code, so
+`macros/split_images.ijm`. Fiji returns no usable exit code, so
 `fiji_verdict()` decides success by comparing the TIFs present before and after.
 
 `run_fiji` passes the exact file list as `files=` in the macro argument, and the

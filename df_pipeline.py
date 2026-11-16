@@ -63,7 +63,7 @@ MACROS    = PROJECT_ROOT / "macros"
 STATUS_FILE = PROJECT_ROOT / "macros" / "fiji_status.json"
 
 FIJI_EXE    = Path(r"C:\Users\Dreyer Lab\Fiji\fiji-windows-x64.exe")
-SPLIT_MACRO = MACROS / "Dragonfly_Split_Images.ijm"
+SPLIT_MACRO = MACROS / "split_images.ijm"
 
 # Dragonfly 2027.1. The two must stay in step: -play_macro only loads from the
 # macros folder belonging to the version being launched, so pointing the exe at one
@@ -109,7 +109,7 @@ FIBER_DEBRIS_UM3  = 100.0
 SF_MODEL_ID       = "c41758cfa71611f18aa0fa756ed9a1e2"   # SF_model1_12, [dapi]
 N_MODEL_ID        = "3da768abb90f11f1bae5c37be78c3471"   # N_model1_16, [nucleolin, dapi]
 
-# The macro appends these to the ND2 stem. Defined at Dragonfly_Split_Images.ijm:55-58.
+# The macro appends these to the ND2 stem. Defined at split_images.ijm:55-58.
 DAPI_TOKEN = "-DAPI"
 NUCLEOLIN_TOKEN = "-NUCLEOLIN"
 

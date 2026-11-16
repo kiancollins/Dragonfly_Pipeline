@@ -20,6 +20,16 @@ import numpy as np
 # Named here rather than buried as call-site defaults, so every knob the pipeline
 # turns is visible in one place.
 ESD_FLOOR_UM     = 5
+# Nuclei cannot occupy more of the fiber than the fiber contains, so IMPOSSIBLE
+# needs no tuning -- it is geometry, not biology, and it aborts. WARN is the
+# judgement call and only prints: across 870 sections the fraction runs a median
+# of 0.017 and a p99 of 0.19, and every one of the twelve sections above 0.10 was
+# visibly over-segmented. It warns rather than aborts because the nine between
+# 0.10 and 1.0 are two different faults -- 366 shattered fragments in one section,
+# 3 fused blobs in another -- and dropping both outright would throw away the
+# fused ones that failed_split exists to label. Measured 2026-11-13.
+NUCLEI_FRACTION_IMPOSSIBLE = 1.0
+NUCLEI_FRACTION_WARN       = 0.10
 N_SLABS          = 30
 SMOOTH_UM        = 80
 DBSCAN_EPS       = 30
@@ -90,25 +100,55 @@ def analyze_fiber(stem: str, plots: bool = False) -> dict:
     paths = fiber_paths(stem)
     print(f"\n=== {stem} ===")
 
-    # Load ---------------------------------------------------------------
+    # Load 
     fiber  = load_fiber(str(paths["fiber"]))
     nuclei = load_nuclei(str(paths["nuclei"]))
-
     n_raw = len(nuclei)
+    if n_raw == 0:
+        raise ValueError(f"{stem}: the nuclei export is empty -- Dragonfly found no objects")
+
+    # Filter
     nuclei = filter_objects(nuclei, "esd_um", ESD_FLOOR_UM)
     if len(nuclei) == 0:
-        raise ValueError(f"every one of {n_raw} objects fell below the {ESD_FLOOR_UM} um "
-                         f"ESD floor. Either the export is empty or the units are wrong.")
+
+        raise ValueError(f"{stem}: all {n_raw} objects fell below the {ESD_FLOOR_UM} um ESD")
+
 
     # ---- ABORT CHECK: units ------------------------------------------------
     # A real myonucleus is roughly 6-12 um across. Being out by 1e3 or 1e6 -- the
     # SI-metres-vs-micrometres mixup waiting in the Dragonfly stage -- produces a
     # spreadsheet that looks perfectly normal and is entirely wrong.
     median_esd = nuclei["esd_um"].median()
-    if not 5 <= median_esd <= 20:
-        raise ValueError(f"median nucleus ESD is {median_esd:.3g} um, outside 5-20. "
-                         f"That is a unit-scaling error, not biology -- check COLUMN_MAP "
-                         f"against the exported column headers.")
+    if not median_esd <= 20:
+        raise ValueError(f"median nucleus ESD is {median_esd:.3g} um, above the 20 um maximum. "
+                         "Recommend comparing the exported column headers against COLUMN_MAP")
+
+    # ---- ABORT CHECK: has the nuclei class swallowed the fiber? -------------
+    # Subject 11 ran with brightness and contrast problems that over-segmented the
+    # NUCLEUS class so badly that in places it held more voxels than the fiber that
+    # was supposed to contain it -- 11_PostTX_R_Fiber6-2_01 reached 4.29.
+    #
+    # The units check above cannot see this. It takes the MEDIAN ESD, which is
+    # robust on purpose, so a handful of enormous blobs among normal nuclei leaves
+    # it untouched: 11_PostTX_L_Fiber9-2_02 passed with 3 objects averaging
+    # 431,346 um3, roughly 1,100x a real myonucleus, and reached the master reading
+    # 6.2 nuclei/mm against a normal 110-250. Robust statistics are the wrong tool
+    # for finding outliers; this is a total, so one bad object moves it.
+    #
+    # Checked HERE rather than in summarize because it costs nothing and sits ahead
+    # of the mask load, and because a Python-side check can be applied to sections
+    # already on disk with reanalyze_all -- a Dragonfly-side one only guards runs
+    # that have not happened yet.
+    nuclei_fraction = float(nuclei["volume_um3"].sum()) / float(fiber["volume_um3"].iloc[0])
+    if nuclei_fraction >= NUCLEI_FRACTION_IMPOSSIBLE:
+        raise ValueError(
+            f"{stem}: the {len(nuclei)} nuclei total {nuclei_fraction:.2f}x the fiber's own "
+            f"volume, which cannot happen -- the nucleus class is over-segmented and every "
+            f"number from this section would be wrong. Check the DAPI contrast for this fiber.")
+    if nuclei_fraction > NUCLEI_FRACTION_WARN:
+        print(f"[analyze_fiber] WARNING: the {len(nuclei)} nuclei fill "
+              f"{nuclei_fraction:.1%} of the fiber, against the 1-2% a real section runs. "
+              f"Suspect over-segmentation -- the row is still written.")
 
     # How much room the debris floor actually had. On 18-6 the largest debris sits
     # 0.19 um under the cutoff, so this is not a comfortable margin on every fiber.

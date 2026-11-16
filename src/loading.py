@@ -17,7 +17,7 @@ def load_df(file_path: str) -> pd.DataFrame:
     if file_path.suffix == ".csv":
         return pd.read_csv(file_path, delimiter=";")
     else:
-        raise ValueError("Unsupported file type, must be csv/excel/json")
+        raise ValueError("Unsupported file type, must be csv")
 
 
 
