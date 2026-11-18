@@ -240,7 +240,7 @@ Subject 7's three centerline failures. The drive holds 7 biopsy folders; the wid
 | **Models** | `SF_model1_12` (`c41758cf…`, `[dapi]`), `N_model1_16` (`3da768ab…`, `[nucleolin, dapi]`) |
 | **Nuclei splitting** | **Fast Split**, erode 8 layers, reserve 4, non-homogeneous on |
 | **Nucleoli splitting** | connected components (`"cc"`) — **never Fast Split; erosion destroys them** |
-| **Dragonfly debris floors** | nuclei 41.8 µm³, fiber 100 µm³, nucleoli 1 µm³ |
+| **Dragonfly debris floors** | nuclei 41.8 µm³, fiber 100 µm³, **nucleoli 0.1 µm³ (10 voxels, lowered 2026-11-18)** |
 | **Python filter** | nuclei ESD ≥ 5 µm |
 | **Failed-split floor** | 58,000 voxels (`python_analysis.FAILED_SPLIT_VOXELS`) — a **label only** |
 | **Dim-channel floor** | peak over background < 10, provisional. **Blind to haze — see Open issue 2** |

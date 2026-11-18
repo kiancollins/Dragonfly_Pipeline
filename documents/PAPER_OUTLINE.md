@@ -166,7 +166,7 @@ The core methods subsection.
   the measured numbers to back it (nucleoli 46 → 38 and 43 → 31, nucleolar volume −14% and −62% at
   erode 20). State that erode depth was tuned by eye against real nuclei.
 - Debris removal: physical thresholds in µm³ converted to voxels at runtime (nuclei 41.8, fiber
-  100, nucleoli 1), because a fixed voxel count means a different physical size on a different
+  100, nucleoli 0.1), because a fixed voxel count means a different physical size on a different
   acquisition.
 - State plainly that **voxel count × voxel volume is the calibration anchor** for everything
   downstream — this replaces the prior pipeline's cylinder approximation.

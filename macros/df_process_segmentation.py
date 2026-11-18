@@ -438,7 +438,8 @@ def phase_objects(st):
     plan = [("fiber", st.segs["sf"], "Fiber", st.job["fiber_debris_um3"], "cc"),
             ("nuclei", st.segs["sf"], "Nucleus", st.job["nuclei_debris_um3"], method)]
     if "n" in st.segs:
-        plan.append(("nucleoli", st.segs["n"], "Nucleolus", 1.0, nucleoli_method))
+        plan.append(("nucleoli", st.segs["n"], "Nucleolus",
+                     df_segmentation_tools.NUCLEOLI_DEBRIS_UM3, nucleoli_method))
 
     # A kept session (cleanup_session false) holds, per fiber: the two input
     # images, both segmentations, a contour mesh of the fiber ROI, and the

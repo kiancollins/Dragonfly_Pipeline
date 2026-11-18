@@ -218,7 +218,7 @@ Turns each class into individual objects and measures them. Per class:
 |---|---|---|---|
 | fiber | Fiber | 100 µm³ | `cc` (never splits — it is meant to be one object) |
 | nuclei | Nucleus | 41.8 µm³ | **`fastsplit`** |
-| nucleoli | Nucleolus | 1 µm³ | **`cc` only** |
+| nucleoli | Nucleolus | 0.1 µm³ (10 voxels) | **`cc` only** |
 
 **Why nucleoli are never Fast Split:** Fast Split erodes, and the median nucleolus is 1.70 µm
 across — 10.5 voxels in xy but only 4.2 in z. Measured 2026-10-16 at erode 20: nucleoli dropped
@@ -476,7 +476,7 @@ over-segmented.
 | Voxel size | 0.1615 × 0.1615 × 0.4 µm | acquisition |
 | Nuclei debris floor | 41.8 µm³ | [df_segmentation_tools.py:564](macros/df_segmentation_tools.py:564) |
 | Fiber debris floor | 100 µm³ | same |
-| Nucleoli debris floor | 1 µm³ | `phase_objects` |
+| Nucleoli debris floor | 0.1 µm³ = 10 voxels | [df_segmentation_tools.py](macros/df_segmentation_tools.py) |
 | Nuclei split method | `fastsplit` | [df_pipeline.py:93](df_pipeline.py:93) |
 | Fast Split erode / reserve | 8 / 4 layers, non-homogeneous | [df_pipeline.py:104](df_pipeline.py:104) |
 | Nucleoli split method | `cc` | [df_pipeline.py:97](df_pipeline.py:97) |

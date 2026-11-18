@@ -565,6 +565,22 @@ NUCLEI_DEBRIS_UM3 = 41.8    # = 4,000 voxels at 0.1615 x 0.1615 x 0.4 um (~4.3 u
                             # under 65 um3 / 6,270 vox: smallest real nucleus seen was 6,470 vox
 FIBER_DEBRIS_UM3  = 100.0   # ~5.8 um ESD. cuts 1069 -> 6 objects on 18-11
 
+# Nucleoli get almost no floor, and for a different reason than the two above.
+# Nothing splits them -- they are connected components, never Fast Split -- so two
+# nucleolus objects in an export are by definition not touching. When the model
+# misses voxels in a slice it cuts one real nucleolus in two, and when it captures
+# only a sliver that sliver is all there is. The old 1.0 um3 (96 voxels, 1.24 um
+# ESD) deleted those slivers outright: the measured ESD minimum sat exactly ON the
+# floor (min 1.25, p25 1.43, median 1.79), so the size distribution was truncated
+# by the filter rather than by biology.
+#
+# 10 voxels keeps everything but the absolute smallest specks. Stray specks are
+# removed by containment in connect_objects instead -- a nucleolus inside no
+# nucleus is dropped -- which is the right evidence for the question, since what
+# separates a piece of a nucleolus from a small nucleolus is WHERE it sits, not
+# how big it is. Changed 2026-11-18.
+NUCLEOLI_DEBRIS_UM3 = 0.1   # = 10 voxels at 0.1615 x 0.1615 x 0.4 um (0.58 um ESD)
+
 
 def remove_islands(roi, channel, min_volume_um3, as26connected=False, tag=""):
     """ Drop connected components smaller than min_volume_um3, in place.
