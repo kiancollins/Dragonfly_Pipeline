@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dragonfly export columns</title>
+<style>
+  body { font-family: Calibri, Arial, sans-serif; margin: 32px; color: #111; }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  p.note { font-size: 13px; color: #444; margin-top: 0; }
+  table { border-collapse: collapse; margin-top: 16px; }
+  th, td { border: 1px solid #888; padding: 5px 9px; font-size: 13px; text-align: left; }
+  th { background: #e8e8e8; font-weight: bold; }
+  td.c { text-align: center; }
+  code { font-family: Consolas, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<h1>Dragonfly export columns</h1>
+<p class="note">Per-object measurements written to <code>data/&lt;stem&gt;/&lt;stem&gt;_{fiber,nuclei,nucleoli}.csv</code>.
+Every file also carries <code>Time Step</code> and <code>Name (NA)</code> as the first two columns.</p>
+
+<table>
+<thead>
+<tr><th>#</th><th>Dragonfly header</th><th>Python name</th><th>Factor</th><th>fiber</th><th>nuclei</th><th>nucleoli</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>Label Index</td><td>label</td><td>1.0</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>2</td><td>Voxel count</td><td>voxel_count</td><td>1.0</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>3</td><td>Volume (mm&#179;)</td><td>volume_um3</td><td>1e9</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>4</td><td>Surface Area (voxel-wise) (mm&#178;)</td><td>surface_um2</td><td>1e6</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>5</td><td>Equivalent Spherical Diameter (mm)</td><td>esd_um</td><td>1e3</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>6</td><td>Aspect Ratio</td><td>aspect_ratio</td><td>1.0</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>7</td><td>Sphericity</td><td>sphericity</td><td>1.0</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>8</td><td>Feret Min (mm)</td><td>feret_min_um</td><td>1e3</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>9</td><td>Feret Mean (mm)</td><td>feret_mean_um</td><td>1e3</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>10</td><td>Feret Max (mm)</td><td>feret_max_um</td><td>1e3</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>11</td><td>Center Of Mass X (mm)</td><td>com_x_um</td><td>1e3</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>12</td><td>Center Of Mass Y (mm)</td><td>com_y_um</td><td>1e3</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>13</td><td>Center Of Mass Z (mm)</td><td>com_z_um</td><td>1e3</td><td class="c">&#10003;</td><td class="c">&#10003;</td><td class="c">&#10003;</td></tr>
+<tr><td>14</td><td>Phi (&#176;)</td><td>phi_deg</td><td>1.0</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#8212;</td></tr>
+<tr><td>15</td><td>Theta (&#176;)</td><td>theta_deg</td><td>1.0</td><td class="c">&#8212;</td><td class="c">&#10003;</td><td class="c">&#8212;</td></tr>
+</tbody>
+</table>
+
+<p class="note">Column counts including <code>Time Step</code> and <code>Name (NA)</code>:
+fiber 11, nuclei 17, nucleoli 15.</p>
+
+</body>
+</html>

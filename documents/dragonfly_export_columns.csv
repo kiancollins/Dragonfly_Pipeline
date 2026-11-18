@@ -1,0 +1,16 @@
+#,Dragonfly header,Python name,Factor,fiber,nuclei,nucleoli
+1,Label Index,label,1.0,yes,yes,yes
+2,Voxel count,voxel_count,1.0,yes,yes,yes
+3,Volume (mm3),volume_um3,1e9,yes,yes,yes
+4,Surface Area (voxel-wise) (mm2),surface_um2,1e6,yes,yes,yes
+5,Equivalent Spherical Diameter (mm),esd_um,1e3,no,yes,yes
+6,Aspect Ratio,aspect_ratio,1.0,no,yes,yes
+7,Sphericity,sphericity,1.0,no,yes,yes
+8,Feret Min (mm),feret_min_um,1e3,yes,yes,yes
+9,Feret Mean (mm),feret_mean_um,1e3,no,yes,yes
+10,Feret Max (mm),feret_max_um,1e3,yes,yes,yes
+11,Center Of Mass X (mm),com_x_um,1e3,yes,yes,yes
+12,Center Of Mass Y (mm),com_y_um,1e3,yes,yes,yes
+13,Center Of Mass Z (mm),com_z_um,1e3,yes,yes,yes
+14,Phi (deg),phi_deg,1.0,no,yes,no
+15,Theta (deg),theta_deg,1.0,no,yes,no
