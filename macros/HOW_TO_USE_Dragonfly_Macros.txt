@@ -4,7 +4,7 @@ HOW TO USE THE DRAGONFLY PREP MACRO
 One Fiji macro that turns raw microscope files into the two image sets
 Dragonfly needs:
 
-  Dragonfly_Split_ND2.ijm   -> splits each 2-channel .nd2 into a DAPI image
+  split_images.ijm   -> splits each 2-channel .nd2 into a DAPI image
                                and a NUCLEOLIN image, and sorts them into folders
 
 Folders used (already built inside "Dragonfly Analysis"):
@@ -22,7 +22,7 @@ SPLIT THE CHANNELS
 ------------------
 1. In Fiji:  Plugins > Macros > Run...
 
-2. Pick:     Dragonfly_Split_ND2.ijm
+2. Pick:     split_images.ijm
 
 3. When asked, choose the folders in this order:
      RAW DATA  -> raw_data (where your .nd2 files are)
@@ -63,7 +63,7 @@ changes how it looks on screen without touching the data.
 
 IF DAPI AND NUCLEOLIN COME OUT SWAPPED
 ---------------------------------
-Open Dragonfly_Split_ND2.ijm in a text editor. Near the top is a CONFIG
+Open split_images.ijm in a text editor. Near the top is a CONFIG
 block:
 
    DAPI_CHANNEL = 1;      // nuclei
