@@ -2,28 +2,10 @@
 #
 #   conda env create -f environment.yml
 #   conda activate myonuclei3d
-#
-# WHY THE VERSIONS ARE FLOORS, NOT PINS
-#   This project runs on two machines with genuinely different stacks, and the
-#   pipeline is validated on both -- 18-6 reproduces the CURRENT_STATE.md table
-#   exactly either way. Hard-pinning one of them would misrepresent what the code
-#   actually tolerates. The floors below are the real constraints; the two
-#   verified stacks are recorded underneath so a third machine has a known-good
-#   target to fall back on.
-#
-# THE ONE HARD CONSTRAINT
-#   numpy >=2 is NOT required -- the code runs on 1.26 as well. It is listed as
-#   >=1.26 so either stack satisfies it. What matters is that any NEW code must
-#   work on numpy 2.x, because that is what the lab workstation has. The single
-#   numpy 2.0 incompatibility found so far was ndarray.ptp(), removed in 2.0,
-#   fixed at constructing.py:113 and :117.
-#
-# VERIFIED STACKS
-#   laptop           python 3.12.7  numpy 1.26.4  scipy 1.13.1  sklearn 1.5.1  skimage 0.24.0
-#   lab workstation  python 3.13.9  numpy 2.3.5   scipy 1.16.3  sklearn 1.7.2  skimage 0.25.2
-#
-# DO NOT ADD scipy-stubs -- it forces numpy >=2.0 and shattered the laptop's
-# conda base. pandas-stubs is safe.
+
+# IMPORTANT CONSTRAINT
+#   numpy >=2 is NOT required -- the code runs on 1.26 as well. 
+#   Lab workstation uses numpy 2.___.
 
 name: myonuclei3d
 
