@@ -43,3 +43,18 @@ Sessions/
 # Probe output. Regenerated on every run; the findings live in the commit message
 # and the module docstring.
 macros/probe_label_write.log
+
+# ------------------------------------------------------------------- results
+# Analysis outputs. Every one is derived from the raw acquisitions by a pipeline
+# run, and they carry per-nucleus measurements for human biopsy subjects, so they
+# belong on lab storage rather than in a repo that may go public. These were
+# committed by accident once; the history was rewritten on 2026-12-18 to remove
+# them, along with the reference PDFs and documents/Dragonfly Bible.docx.
+Dragonfly Analysis/output_data/
+
+# Published papers, wherever they sit in the tree -- not ours to redistribute.
+# (Replaces the old references/-only rule, which a folder move walked straight past.)
+*.pdf
+
+# Lab manual carrying a workstation login in its body. Keep it off the repo.
+documents/Dragonfly Bible.docx
